@@ -27,10 +27,14 @@ JobScout помогает находить IT-вакансии, отбирать
 
 Вход по email, один активный профиль в интерфейсе, ручной запуск поиска по RSS, фильтры, список, статусы, заметки и история сканов. Первым подключаем DOU, затем Djinni. До подтверждения доступности и условий использования каждого источника работаем с локальными примерами.
 
+## Среда разработки
+
+Разработка и тестирование на Mac без Docker. Используем Node.js 24 и локальную MariaDB 11.4. GitHub Actions проверяет PR без деплоя. После завершения разработки на этапе #5 сравним Namecheap, VPS и AWS и подготовим деплой. Запуск в production требует отдельного решения Ивана.
+
 ## Планируемый стек
 
 - `apps/web` — Next.js, React, TypeScript, TailAdmin Free, Tailwind CSS, React Hook Form и TanStack Query.
-- `apps/api` — NestJS, OpenAPI, Drizzle и mysql2. API и один последовательный worker с запуском по cron. Совместимость с целевой СУБД проверяется в Epic 0.
+- `apps/api` — NestJS, OpenAPI, Drizzle и mysql2. API и один последовательный worker с ручным запуском одного прохода локально. Запуск по расписанию проверим на этапе #5.
 - `packages/shared` — общие Zod-схемы и чистые функции.
 - npm workspaces, ESLint, Prettier, Vitest, Playwright и GitHub Actions.
 
