@@ -51,7 +51,7 @@ GitHub Project — единственный список активной раб
 
 Пользователь входит в приложение и получает доступ только к своим данным.
 
-Разработка и тестирование на Mac без Docker. Используем Node.js 24 и локальную MariaDB 11.4. GitHub Actions проверяет PR без деплоя.
+Разработка и тестирование на Mac без Docker. Используем Node.js 24 и локальную MariaDB 11.4. В пункте 2.2 настроим проверку PR в GitHub Actions без деплоя.
 
 - [ ] 2.1 — Настроить npm workspaces, apps/web (Next.js), apps/api (NestJS), packages/shared (Zod), TypeScript, базовый UI TailAdmin и Tailwind.
 - [ ] 2.2 — Добавить GitHub Actions для lint, форматирования, typecheck, unit, сборки и интеграционных тестов на совместимой БД. Подготовить тестовый запуск Playwright.
