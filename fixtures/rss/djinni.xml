@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Синтетическая лента Djinni</title>
+    <link>https://djinni.co/jobs/rss/</link>
+    <description>Данные для локальной проверки JobScout</description>
+    <item>
+      <title>Backend — синтетическое совпадение Djinni</title>
+      <link>https://djinni.co/jobs/99000000000000003-jobscout-fixture-match/</link>
+      <description><![CDATA[<p>Проверка технологии <strong>TypeScript</strong>.</p>]]></description>
+      <pubDate>Thu, 24 Dec 2026 11:00:00 +0200</pubDate>
+      <guid>https://djinni.co/jobs/99000000000000003-jobscout-fixture-match/</guid>
+      <category>Синтетическая категория</category>
+    </item>
+    <item>
+      <title>Backend — синтетическое совпадение Djinni</title>
+      <link>https://djinni.co/jobs/99000000000000003-jobscout-fixture-match/</link>
+      <description><![CDATA[<p>Проверка технологии <strong>TypeScript</strong>.</p>]]></description>
+      <pubDate>Thu, 24 Dec 2026 11:00:00 +0200</pubDate>
+      <guid>https://djinni.co/jobs/99000000000000003-jobscout-fixture-match/</guid>
+      <category>Синтетическая категория</category>
+    </item>
+    <item>
+      <title>Backend — синтетическое исключение Djinni</title>
+      <link>https://djinni.co/jobs/99000000000000004-jobscout-fixture-excluded/</link>
+      <description><![CDATA[<p>Учебный пример на <strong>TypeScript</strong>.</p>]]></description>
+    </item>
+  </channel>
+</rss>
