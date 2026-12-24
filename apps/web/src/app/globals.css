@@ -1,0 +1,18 @@
+@import 'tailwindcss';
+
+/* Brand tokens from TailAdmin Free. See apps/web/TAILADMIN-LICENSE. */
+@theme {
+  --color-brand-50: #ecf3ff;
+  --color-brand-100: #dde9ff;
+  --color-brand-200: #c2d6ff;
+  --color-brand-500: #465fff;
+  --color-brand-600: #3641f5;
+  --color-brand-700: #2a31d8;
+  --color-brand-900: #262e89;
+}
+
+body {
+  background: #f7f8fc;
+  color: var(--color-slate-950);
+  font-family: system-ui, sans-serif;
+}
