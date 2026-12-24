@@ -1,0 +1,21 @@
+{
+  "name": "job-scout",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": "24.x",
+    "npm": ">=11"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "tsc -b apps/api && exec node scripts/dev.mjs",
+    "build": "tsc -b apps/api && npm run build -w @job-scout/web"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}
