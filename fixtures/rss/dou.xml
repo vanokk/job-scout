@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Синтетическая лента DOU</title>
+    <link>https://jobs.dou.ua/vacancies/feeds/</link>
+    <description>Данные для локальной проверки JobScout</description>
+    <item>
+      <title>Backend — синтетическое совпадение DOU</title>
+      <link>https://jobs.dou.ua/companies/jobscout-fixture/vacancies/99000000000000001/?utm_source=fixture</link>
+      <description><![CDATA[<p>Проверка технологии <strong>TypeScript</strong>.</p>]]></description>
+      <pubDate>Thu, 24 Dec 2026 10:00:00 +0200</pubDate>
+      <guid>https://jobs.dou.ua/companies/jobscout-fixture/vacancies/99000000000000001/</guid>
+    </item>
+    <item>
+      <title>Backend — синтетическое совпадение DOU</title>
+      <link>https://jobs.dou.ua/companies/jobscout-fixture/vacancies/99000000000000001/?utm_source=fixture-duplicate</link>
+      <description><![CDATA[<p>Проверка технологии <strong>TypeScript</strong>.</p>]]></description>
+      <pubDate>Thu, 24 Dec 2026 10:00:00 +0200</pubDate>
+      <guid>https://jobs.dou.ua/companies/jobscout-fixture/vacancies/99000000000000001/</guid>
+    </item>
+    <item>
+      <title>Backend — синтетическое исключение DOU</title>
+      <link>https://jobs.dou.ua/companies/jobscout-fixture/vacancies/99000000000000002/?utm_source=fixture</link>
+      <description><![CDATA[<p>Учебный пример на <strong>TypeScript</strong>.</p>]]></description>
+    </item>
+  </channel>
+</rss>
