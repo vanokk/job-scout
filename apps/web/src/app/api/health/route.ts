@@ -5,8 +5,8 @@ const headers = { 'Cache-Control': 'no-store' };
 
 export async function GET(): Promise<Response> {
   try {
-    const port = Number(process.env.API_PORT ?? 3001);
-    const response = await fetch(`http://127.0.0.1:${port}/health`, {
+    const apiBaseUrl = process.env.API_BASE_URL ?? 'http://127.0.0.1:3001';
+    const response = await fetch(`${apiBaseUrl}/health`, {
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(API_TIMEOUT_MS),
