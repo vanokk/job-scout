@@ -193,7 +193,7 @@ for (const switchAccount of [false, true]) {
   });
 }
 
-for (const transport of ['BroadcastChannel', 'storage events']) {
+for (const transport of ['BroadcastChannel', 'storage events', 'mixed windows']) {
   test(`updates a visible account on switch and logout via ${transport}`, async ({
     page,
     context,
@@ -203,6 +203,10 @@ for (const transport of ['BroadcastChannel', 'storage events']) {
     if (!baseURL) throw new Error('Playwright baseURL was not configured');
     if (transport === 'storage events') {
       await context.addInitScript(() => {
+        Object.defineProperty(window, 'BroadcastChannel', { value: undefined });
+      });
+    } else if (transport === 'mixed windows') {
+      await page.addInitScript(() => {
         Object.defineProperty(window, 'BroadcastChannel', { value: undefined });
       });
     }

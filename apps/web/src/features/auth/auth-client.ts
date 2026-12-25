@@ -10,6 +10,7 @@ type AuthAction =
   | 'local-email';
 
 const sessionChangeKey = 'job-scout-session';
+const storageFallbackPrefix = 'storage:';
 
 export class AuthRequestError extends Error {
   constructor(
@@ -31,17 +32,19 @@ function openAuthSessionChannel(): BroadcastChannel | undefined {
 
 export function subscribeToAuthSessionChanges(refreshSession: () => void): () => void {
   const channel = openAuthSessionChannel();
-  if (channel) {
-    channel.addEventListener('message', refreshSession);
-    return () => channel.close();
-  }
+  channel?.addEventListener('message', refreshSession);
 
   function handleStorage(event: StorageEvent) {
-    if (event.key === sessionChangeKey && event.newValue !== null) refreshSession();
+    if (event.key !== sessionChangeKey || event.newValue === null) return;
+    // When both windows have a channel, it already delivers the notification.
+    if (!channel || event.newValue.startsWith(storageFallbackPrefix)) refreshSession();
   }
 
   window.addEventListener('storage', handleStorage);
-  return () => window.removeEventListener('storage', handleStorage);
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+    channel?.close();
+  };
 }
 
 function notifyAuthSessionChange() {
@@ -49,12 +52,12 @@ function notifyAuthSessionChange() {
   if (channel) {
     channel.postMessage(null);
     channel.close();
-    return;
   }
 
   try {
-    // Storage events require a changed value. The marker contains no session data.
-    window.localStorage.setItem(sessionChangeKey, String(Math.random()));
+    // Other windows may lack a channel. A changed marker notifies them without session data.
+    const transport = channel ? 'broadcast:' : storageFallbackPrefix;
+    window.localStorage.setItem(sessionChangeKey, `${transport}${Math.random()}`);
   } catch {
     // Storage can be blocked. Focus and visibility changes still revalidate the session.
   }
