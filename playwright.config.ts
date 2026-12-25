@@ -6,7 +6,7 @@ const apiPort = '3101';
 const baseURL = `http://${host}:${webPort}`;
 
 export default defineConfig({
-  testDir: './e2e',
+  testDir: './test/e2e',
   use: { baseURL },
   webServer: {
     command: 'npm run dev',

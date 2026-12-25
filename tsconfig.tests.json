@@ -3,17 +3,11 @@
   "compilerOptions": {
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
     "noEmit": true,
     "types": ["node"]
   },
-  "include": [
-    "apps/**/*.test.ts",
-    "apps/**/*.test.tsx",
-    "apps/api/test/**/*.ts",
-    "packages/**/*.test.ts",
-    "packages/**/*.test.tsx",
-    "e2e/**/*.ts",
-    "playwright.config.ts"
-  ],
+  "include": ["test/**/*.ts", "playwright.config.ts"],
   "exclude": ["node_modules", "**/dist/**", "**/.next/**"]
 }

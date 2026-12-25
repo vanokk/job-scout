@@ -1,0 +1,430 @@
+import { NestFactory } from '@nestjs/core';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { drizzle } from 'drizzle-orm/mysql2';
+import { migrate } from 'drizzle-orm/mysql2/migrator';
+import { createPool } from 'mysql2/promise';
+import type { ResultSetHeader, RowDataPacket } from 'mysql2';
+import { randomBytes } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+
+import { LocalEmailAdapter } from '../../../apps/api/src/auth/local-email.adapter';
+import { AppModule } from '../../../apps/api/src/app.module';
+
+const databaseOptions = {
+  host: requiredValue('DB_TEST_HOST'),
+  port: Number(requiredValue('DB_TEST_PORT')),
+  user: requiredValue('DB_TEST_USER'),
+  password: process.env.DB_TEST_PASSWORD ?? '',
+  database: testDatabaseName(),
+  charset: 'utf8mb4',
+  timezone: 'Z' as const,
+  supportBigNumbers: true,
+  bigNumberStrings: true,
+};
+
+let app: INestApplication;
+let origin: string;
+let emailAdapter: LocalEmailAdapter;
+const createdEmails: string[] = [];
+
+describe('email/password authentication API', () => {
+  beforeAll(async () => {
+    const migrationPool = createPool(databaseOptions);
+    try {
+      const [existingAuthTables] = await listAuthTables(migrationPool);
+      const [migrationJournal] = await migrationPool.query<
+        (RowDataPacket & { table_name: string })[]
+      >(
+        `SELECT TABLE_NAME AS table_name FROM information_schema.TABLES
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = '__drizzle_migrations'`,
+        [databaseOptions.database],
+      );
+      let migrationAlreadyApplied = false;
+      if (migrationJournal.length > 0) {
+        const [migrationRows] = await migrationPool.execute<(RowDataPacket & { id: number })[]>(
+          'SELECT id FROM `__drizzle_migrations` WHERE `created_at` = ? LIMIT 1',
+          [1798156800000],
+        );
+        migrationAlreadyApplied = migrationRows.length > 0;
+      }
+      if (!migrationAlreadyApplied && existingAuthTables.length > 0) {
+        throw new Error(
+          'Auth tables exist without the migration record; inspect and recover the partial migration before retrying',
+        );
+      }
+
+      let existingAuthData = false;
+      for (const { table_name: tableName } of existingAuthTables) {
+        const [rows] = await migrationPool.query<
+          (RowDataPacket & { row_count: number | string })[]
+        >(`SELECT COUNT(*) AS row_count FROM \`${tableName}\``);
+        existingAuthData ||= Number(rows[0]?.row_count) > 0;
+      }
+
+      if (!migrationAlreadyApplied) await expectPartialMigrationStops(migrationPool);
+
+      await migrate(drizzle(migrationPool), { migrationsFolder: 'apps/api/drizzle' });
+      const [tableRows] = await listAuthTables(migrationPool);
+      expect(tableRows.map((row) => row.table_name).sort()).toEqual([
+        'auth_tokens',
+        'user_sessions',
+        'users',
+      ]);
+      await expectAuthSchema(migrationPool);
+
+      if (!existingAuthData) {
+        await migrationPool.query('DROP TABLE `user_sessions`');
+        await migrationPool.query('DROP TABLE `auth_tokens`');
+        await migrationPool.query('DROP TABLE `users`');
+        const [rollbackResult] = await migrationPool.execute<ResultSetHeader>(
+          'DELETE FROM `__drizzle_migrations` WHERE `created_at` = ?',
+          [1798156800000],
+        );
+        expect(rollbackResult.affectedRows).toBe(1);
+        const [rolledBackTables] = await listAuthTables(migrationPool);
+        expect(rolledBackTables).toHaveLength(0);
+
+        await expectPartialMigrationStops(migrationPool);
+        await migrate(drizzle(migrationPool), { migrationsFolder: 'apps/api/drizzle' });
+        const [restoredTables] = await listAuthTables(migrationPool);
+        expect(restoredTables.map((row) => row.table_name).sort()).toEqual([
+          'auth_tokens',
+          'user_sessions',
+          'users',
+        ]);
+        await expectAuthSchema(migrationPool);
+      }
+    } finally {
+      await migrationPool.end();
+    }
+
+    app = await NestFactory.create(AppModule, { logger: false });
+    const openApiConfig = new DocumentBuilder()
+      .setTitle('JobScout API')
+      .setVersion('0.1.0')
+      .addCookieAuth('job_scout_session', { type: 'apiKey', in: 'cookie' }, 'session')
+      .build();
+    SwaggerModule.setup('openapi', app, SwaggerModule.createDocument(app, openApiConfig), {
+      jsonDocumentUrl: 'openapi.json',
+    });
+    await app.listen(0, '127.0.0.1');
+    const address = app.getHttpServer().address() as { port: number };
+    origin = `http://127.0.0.1:${address.port}`;
+    emailAdapter = app.get(LocalEmailAdapter);
+
+    const openApi = (await fetch(`${origin}/openapi.json`).then((response) => response.json())) as {
+      paths?: Record<string, unknown>;
+      components?: { securitySchemes?: Record<string, unknown> };
+    };
+    expect(Object.keys(openApi.paths ?? {}).sort()).toEqual([
+      '/auth/login',
+      '/auth/logout',
+      '/auth/password-reset/confirm',
+      '/auth/password-reset/request',
+      '/auth/register',
+      '/auth/session',
+      '/auth/verify-email',
+      '/health',
+    ]);
+    expect(openApi.components?.securitySchemes).toHaveProperty('session');
+  });
+
+  afterAll(async () => {
+    for (const email of createdEmails) await cleanupUser(email);
+    await app?.close();
+  });
+
+  test('registers, verifies once, logs in, logs out, resets with one-use tokens and revokes sessions', async () => {
+    const email = `auth-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const initialPassword = 'initial-password-123';
+    const newPassword = 'updated-password-456';
+
+    const registerResponse = await request('POST', '/auth/register', {
+      email: ` ${email.toUpperCase()} `,
+      password: initialPassword,
+    });
+    expect(registerResponse.status).toBe(202);
+    expect(
+      (
+        await request('POST', '/auth/login', {
+          email,
+          password: initialPassword,
+        })
+      ).status,
+    ).toBe(401);
+    const verification = emailAdapter.takeLatest(email, 'Подтверждение email JobScout');
+    expect(verification?.token).toBeTruthy();
+
+    const verifyResponse = await request('POST', '/auth/verify-email', {
+      token: verification?.token,
+    });
+    expect(verifyResponse.status).toBe(200);
+    expect(
+      (await request('POST', '/auth/verify-email', { token: verification?.token })).status,
+    ).toBe(400);
+
+    expect(
+      (await request('POST', '/auth/login', { email, password: 'wrong-password-123' })).status,
+    ).toBe(401);
+    const loginResponse = await request('POST', '/auth/login', {
+      email,
+      password: initialPassword,
+    });
+    expect(loginResponse.status).toBe(200);
+    expect(loginResponse.headers.get('set-cookie')).toMatch(/HttpOnly/i);
+    expect(loginResponse.headers.get('set-cookie')).toMatch(/SameSite=Lax/i);
+    const firstCookie = cookieValue(loginResponse);
+    expect(firstCookie).toBeTruthy();
+    expect((await request('GET', '/auth/session', undefined, firstCookie)).status).toBe(200);
+
+    expect((await request('POST', '/auth/logout', undefined, firstCookie)).status).toBe(204);
+    expect((await request('GET', '/auth/session', undefined, firstCookie)).status).toBe(401);
+
+    const secondLogin = await request('POST', '/auth/login', { email, password: initialPassword });
+    const secondCookie = cookieValue(secondLogin);
+    expect(secondCookie).toBeTruthy();
+    expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
+    expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
+    const resetTokenA = emailAdapter.takeLatest(email, 'Сброс пароля JobScout')?.token;
+    const resetTokenB = emailAdapter.takeLatest(email, 'Сброс пароля JobScout')?.token;
+    expect(resetTokenA).toBeTruthy();
+    expect(resetTokenB).toBeTruthy();
+
+    const resetResults = await Promise.all([
+      request('POST', '/auth/password-reset/confirm', {
+        token: resetTokenA,
+        password: newPassword,
+      }),
+      request('POST', '/auth/password-reset/confirm', {
+        token: resetTokenB,
+        password: newPassword,
+      }),
+    ]);
+    expect(resetResults.map((result) => result.status).sort()).toEqual([200, 400]);
+    expect((await request('GET', '/auth/session', undefined, secondCookie)).status).toBe(401);
+    expect(
+      (await request('POST', '/auth/login', { email, password: initialPassword })).status,
+    ).toBe(401);
+    expect((await request('POST', '/auth/login', { email, password: newPassword })).status).toBe(
+      200,
+    );
+
+    const knownAccountResponse = await request('POST', '/auth/password-reset/request', { email });
+    const unknownAccountResponse = await request('POST', '/auth/password-reset/request', {
+      email: `missing-${email}`,
+    });
+    expect(await knownAccountResponse.json()).toEqual(await unknownAccountResponse.json());
+  });
+});
+
+async function request(
+  method: string,
+  path: string,
+  body?: unknown,
+  sessionToken?: string,
+): Promise<Response> {
+  return fetch(`${origin}${path}`, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(sessionToken ? { cookie: `job_scout_session=${sessionToken}` } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+function cookieValue(response: Response): string | undefined {
+  const cookie = response.headers.get('set-cookie');
+  const match = cookie?.match(/job_scout_session=([^;]+)/);
+  return match?.[1];
+}
+
+async function cleanupUser(email: string): Promise<void> {
+  const pool = createPool(databaseOptions);
+  await pool.execute('DELETE FROM users WHERE email = ?', [email]);
+  await pool.end();
+}
+
+function listAuthTables(pool: ReturnType<typeof createPool>) {
+  return pool.query<(RowDataPacket & { table_name: string })[]>(
+    `SELECT TABLE_NAME AS table_name FROM information_schema.TABLES
+     WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('users', 'auth_tokens', 'user_sessions')`,
+    [databaseOptions.database],
+  );
+}
+
+async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<void> {
+  const expectedColumns: Record<string, Array<[string, string, string, string]>> = {
+    users: [
+      ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
+      ['email', 'varchar(254)', 'NO', ''],
+      ['password_hash', 'varchar(255)', 'YES', ''],
+      ['email_verified_at', 'datetime(3)', 'YES', ''],
+      ['created_at', 'datetime(3)', 'NO', ''],
+      ['updated_at', 'datetime(3)', 'NO', 'on update current_timestamp(3)'],
+    ],
+    auth_tokens: [
+      ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
+      ['user_id', 'bigint(20) unsigned', 'NO', ''],
+      ['type', "enum('email_verification','password_reset')", 'NO', ''],
+      ['token_hash', 'binary(32)', 'NO', ''],
+      ['expires_at', 'datetime(3)', 'NO', ''],
+      ['consumed_at', 'datetime(3)', 'YES', ''],
+      ['created_at', 'datetime(3)', 'NO', ''],
+    ],
+    user_sessions: [
+      ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
+      ['user_id', 'bigint(20) unsigned', 'NO', ''],
+      ['token_hash', 'binary(32)', 'NO', ''],
+      ['expires_at', 'datetime(3)', 'NO', ''],
+      ['revoked_at', 'datetime(3)', 'YES', ''],
+      ['last_seen_at', 'datetime(3)', 'NO', ''],
+      ['created_at', 'datetime(3)', 'NO', ''],
+    ],
+  };
+
+  for (const [tableName, expected] of Object.entries(expectedColumns)) {
+    const [rows] = await pool.execute<
+      (RowDataPacket & {
+        column_name: string;
+        column_type: string;
+        is_nullable: string;
+        extra: string;
+      })[]
+    >(
+      `SELECT COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type,
+              IS_NULLABLE AS is_nullable, EXTRA AS extra FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
+      [databaseOptions.database, tableName],
+    );
+    expect(
+      rows.map((row) => [
+        row.column_name,
+        row.column_type.toLowerCase(),
+        row.is_nullable,
+        row.extra.toLowerCase(),
+      ]),
+    ).toEqual(expected);
+  }
+
+  const [indexes] = await pool.execute<
+    (RowDataPacket & {
+      table_name: string;
+      index_name: string;
+      non_unique: number;
+      sequence: number;
+      column_name: string;
+    })[]
+  >(
+    `SELECT TABLE_NAME AS table_name, INDEX_NAME AS index_name, NON_UNIQUE AS non_unique,
+            SEQ_IN_INDEX AS sequence, COLUMN_NAME AS column_name
+     FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ?
+       AND TABLE_NAME IN ('users', 'auth_tokens', 'user_sessions')
+     ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX`,
+    [databaseOptions.database],
+  );
+  expect(
+    indexes
+      .map((row) => [
+        row.table_name,
+        row.index_name,
+        Number(row.non_unique),
+        Number(row.sequence),
+        row.column_name,
+      ])
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  ).toEqual(
+    [
+      ['auth_tokens', 'auth_tokens_expiry_idx', 1, 1, 'expires_at'],
+      ['auth_tokens', 'auth_tokens_hash_uq', 0, 1, 'token_hash'],
+      ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 1, 'user_id'],
+      ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 2, 'type'],
+      ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 3, 'expires_at'],
+      ['auth_tokens', 'PRIMARY', 0, 1, 'id'],
+      ['user_sessions', 'user_sessions_expiry_idx', 1, 1, 'expires_at'],
+      ['user_sessions', 'user_sessions_hash_uq', 0, 1, 'token_hash'],
+      ['user_sessions', 'user_sessions_user_revoked_idx', 1, 1, 'user_id'],
+      ['user_sessions', 'user_sessions_user_revoked_idx', 1, 2, 'revoked_at'],
+      ['user_sessions', 'PRIMARY', 0, 1, 'id'],
+      ['users', 'users_email_uq', 0, 1, 'email'],
+      ['users', 'PRIMARY', 0, 1, 'id'],
+    ].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  );
+
+  const [foreignKeys] = await pool.execute<
+    (RowDataPacket & {
+      table_name: string;
+      constraint_name: string;
+      column_name: string;
+      referenced_table: string;
+      referenced_column: string;
+      delete_rule: string;
+    })[]
+  >(
+    `SELECT k.TABLE_NAME AS table_name, k.CONSTRAINT_NAME AS constraint_name,
+            k.COLUMN_NAME AS column_name, k.REFERENCED_TABLE_NAME AS referenced_table,
+            k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule
+     FROM information_schema.KEY_COLUMN_USAGE k
+     JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+       ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+          AND r.TABLE_NAME = k.TABLE_NAME
+     WHERE k.CONSTRAINT_SCHEMA = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+       AND k.TABLE_NAME IN ('users', 'auth_tokens', 'user_sessions')
+     ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME`,
+    [databaseOptions.database],
+  );
+  expect(
+    foreignKeys.map((row) => [
+      row.table_name,
+      row.constraint_name,
+      row.column_name,
+      row.referenced_table,
+      row.referenced_column,
+      row.delete_rule,
+    ]),
+  ).toEqual([
+    ['auth_tokens', 'auth_tokens_user_fk', 'user_id', 'users', 'id', 'CASCADE'],
+    ['user_sessions', 'user_sessions_user_fk', 'user_id', 'users', 'id', 'CASCADE'],
+  ]);
+}
+
+async function expectPartialMigrationStops(pool: ReturnType<typeof createPool>): Promise<void> {
+  await pool.query(`
+    CREATE TABLE users (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      email VARCHAR(254) NOT NULL,
+      password_hash VARCHAR(255) NULL,
+      email_verified_at DATETIME(3) NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (id), UNIQUE KEY users_email_uq (email)
+    )
+  `);
+
+  await expect(migrate(drizzle(pool), { migrationsFolder: 'apps/api/drizzle' })).rejects.toThrow();
+  const [partialTables] = await listAuthTables(pool);
+  expect(partialTables.map((row) => row.table_name)).toEqual(['users']);
+
+  const [migrationRows] = await pool.execute<(RowDataPacket & { id: number })[]>(
+    'SELECT id FROM `__drizzle_migrations` WHERE `created_at` = ? LIMIT 1',
+    [1798156800000],
+  );
+  expect(migrationRows).toHaveLength(0);
+  await pool.query('DROP TABLE `users`');
+}
+
+function requiredValue(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing ${name} in .env.test`);
+  return value;
+}
+
+function testDatabaseName(): string {
+  const database = requiredValue('DB_TEST_DATABASE');
+  if (database !== 'job_scout_test') {
+    throw new Error('DB_TEST_DATABASE must be job_scout_test');
+  }
+  return database;
+}
