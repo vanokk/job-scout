@@ -55,7 +55,7 @@ describe('email/password authentication API', () => {
       }
 
       let existingAuthData = false;
-      for (const tableName of existingAuthTables) {
+      for (const { table_name: tableName } of existingAuthTables) {
         const [rows] = await migrationPool.query<
           (RowDataPacket & { row_count: number | string })[]
         >(`SELECT COUNT(*) AS row_count FROM \`${tableName}\``);
@@ -263,7 +263,7 @@ async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<vo
       ['password_hash', 'varchar(255)', 'YES', ''],
       ['email_verified_at', 'datetime(3)', 'YES', ''],
       ['created_at', 'datetime(3)', 'NO', ''],
-      ['updated_at', 'datetime(3)', 'NO', ''],
+      ['updated_at', 'datetime(3)', 'NO', 'on update current_timestamp(3)'],
     ],
     auth_tokens: [
       ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
@@ -326,28 +326,32 @@ async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<vo
     [databaseOptions.database],
   );
   expect(
-    indexes.map((row) => [
-      row.table_name,
-      row.index_name,
-      Number(row.non_unique),
-      Number(row.sequence),
-      row.column_name,
-    ]),
-  ).toEqual([
-    ['auth_tokens', 'PRIMARY', 0, 1, 'id'],
-    ['auth_tokens', 'auth_tokens_hash_uq', 0, 1, 'token_hash'],
-    ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 1, 'user_id'],
-    ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 2, 'type'],
-    ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 3, 'expires_at'],
-    ['auth_tokens', 'auth_tokens_expiry_idx', 1, 1, 'expires_at'],
-    ['user_sessions', 'PRIMARY', 0, 1, 'id'],
-    ['user_sessions', 'user_sessions_hash_uq', 0, 1, 'token_hash'],
-    ['user_sessions', 'user_sessions_user_revoked_idx', 1, 1, 'user_id'],
-    ['user_sessions', 'user_sessions_user_revoked_idx', 1, 2, 'revoked_at'],
-    ['user_sessions', 'user_sessions_expiry_idx', 1, 1, 'expires_at'],
-    ['users', 'PRIMARY', 0, 1, 'id'],
-    ['users', 'users_email_uq', 0, 1, 'email'],
-  ]);
+    indexes
+      .map((row) => [
+        row.table_name,
+        row.index_name,
+        Number(row.non_unique),
+        Number(row.sequence),
+        row.column_name,
+      ])
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  ).toEqual(
+    [
+      ['auth_tokens', 'auth_tokens_expiry_idx', 1, 1, 'expires_at'],
+      ['auth_tokens', 'auth_tokens_hash_uq', 0, 1, 'token_hash'],
+      ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 1, 'user_id'],
+      ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 2, 'type'],
+      ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 3, 'expires_at'],
+      ['auth_tokens', 'PRIMARY', 0, 1, 'id'],
+      ['user_sessions', 'user_sessions_expiry_idx', 1, 1, 'expires_at'],
+      ['user_sessions', 'user_sessions_hash_uq', 0, 1, 'token_hash'],
+      ['user_sessions', 'user_sessions_user_revoked_idx', 1, 1, 'user_id'],
+      ['user_sessions', 'user_sessions_user_revoked_idx', 1, 2, 'revoked_at'],
+      ['user_sessions', 'PRIMARY', 0, 1, 'id'],
+      ['users', 'users_email_uq', 0, 1, 'email'],
+      ['users', 'PRIMARY', 0, 1, 'id'],
+    ].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  );
 
   const [foreignKeys] = await pool.execute<
     (RowDataPacket & {
