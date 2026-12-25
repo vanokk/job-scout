@@ -13,9 +13,14 @@ import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
 import { LocalEmailAdapter } from '../../../apps/api/src/auth/local-email.adapter';
 import { AppModule } from '../../../apps/api/src/app.module';
+import { DatabaseService } from '../../../apps/api/src/database/database.service';
 
+const databaseHost = requiredValue('DB_TEST_HOST');
+if (!['127.0.0.1', '::1', 'localhost'].includes(databaseHost)) {
+  throw new Error('DB_TEST_HOST must point to this machine');
+}
 const databaseOptions = {
-  host: requiredValue('DB_TEST_HOST'),
+  host: databaseHost,
   port: Number(requiredValue('DB_TEST_PORT')),
   user: requiredValue('DB_TEST_USER'),
   password: process.env.DB_TEST_PASSWORD ?? '',
@@ -284,6 +289,71 @@ describe('email/password authentication API', () => {
       email: `missing-${email}`,
     });
     expect(await knownAccountResponse.json()).toEqual(await unknownAccountResponse.json());
+  });
+
+  test('registers distinct emails concurrently and sends a usable code to each address', async () => {
+    const prefix = randomBytes(8).toString('hex');
+    const emails = Array.from(
+      { length: 5 },
+      (_, index) => `parallel-${prefix}-${index}@example.test`,
+    );
+    createdEmails.push(...emails);
+    const password = 'parallel-password-123';
+
+    const replies = await Promise.all(
+      emails.map((email) => request('POST', '/auth/register', { email, password })),
+    );
+    expect(replies.map((reply) => reply.status)).toEqual(emails.map(() => 202));
+    for (const email of emails) {
+      const token = await localToken(email, 'verification');
+      expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
+      expect((await requestLocalEmail(email, 'verification', inboxKey)).status).toBe(404);
+    }
+  });
+
+  test.each([
+    { code: 'ER_LOCK_DEADLOCK', failures: 1, attempts: 2, status: 202 },
+    { code: 'ER_LOCK_WAIT_TIMEOUT', failures: 1, attempts: 2, status: 202 },
+    { code: 'ER_LOCK_DEADLOCK', failures: 3, attempts: 3, status: 500 },
+    { code: 'PROTOCOL_CONNECTION_LOST', failures: 1, attempts: 1, status: 500 },
+  ])('handles $code after $failures failed registration commits', async (scenario) => {
+    const email = `retry-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const password = 'retry-password-123';
+    const pool = app.get(DatabaseService).pool;
+    const getConnection = pool.getConnection.bind(pool);
+    const checkout = vi.spyOn(pool, 'getConnection').mockImplementation(async () => {
+      const connection = await getConnection();
+      if (checkout.mock.calls.length <= scenario.failures) {
+        // The real transaction has already inserted its user and token when this fails.
+        vi.spyOn(connection, 'commit').mockRejectedValueOnce(
+          Object.assign(new Error('Simulated registration commit failure'), {
+            code: scenario.code,
+          }),
+        );
+      }
+      return connection;
+    });
+    const send = vi.spyOn(emailAdapter, 'send');
+    try {
+      const response = await request('POST', '/auth/register', { email, password });
+      expect(response.status).toBe(scenario.status);
+      expect(checkout).toHaveBeenCalledTimes(scenario.attempts);
+      expect(send).toHaveBeenCalledTimes(scenario.status === 202 ? 1 : 0);
+    } finally {
+      checkout.mockRestore();
+      send.mockRestore();
+    }
+
+    if (scenario.status === 202) {
+      const token = await localToken(email, 'verification');
+      expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
+    } else {
+      const [rows] = await pool.execute<RowDataPacket[]>('SELECT id FROM users WHERE email = ?', [
+        email,
+      ]);
+      expect(rows).toHaveLength(0);
+    }
   });
 
   test('rejects unauthorized origins and throttles a sequence of auth attempts', async () => {
