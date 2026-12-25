@@ -8,8 +8,8 @@ import { randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
-import { LocalEmailAdapter } from '../src/auth/local-email.adapter';
-import { AppModule } from '../src/app.module';
+import { LocalEmailAdapter } from '../../../apps/api/src/auth/local-email.adapter';
+import { AppModule } from '../../../apps/api/src/app.module';
 
 const databaseOptions = {
   host: requiredValue('DB_TEST_HOST'),

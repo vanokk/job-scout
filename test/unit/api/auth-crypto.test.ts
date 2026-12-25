@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'vitest';
 
-import { createOpaqueToken, hashOpaqueToken, hashPassword, verifyPassword } from './auth-crypto';
+import {
+  createOpaqueToken,
+  hashOpaqueToken,
+  hashPassword,
+  verifyPassword,
+} from '../../../apps/api/src/auth/auth-crypto';
 
 describe('auth crypto', () => {
   test('creates unpredictable opaque tokens and deterministic SHA-256 token hashes', () => {
