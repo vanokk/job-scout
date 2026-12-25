@@ -6,15 +6,15 @@ JobScout помогает находить IT-вакансии, отбирать
 
 ## С чего начать
 
-| Вопрос | Документ |
-|---|---|
-| Что входит в первый релиз? | [План MVP](docs/planning/mvp-plan.md) |
-| Что сейчас в работе? | [GitHub Project](https://github.com/users/vanokk/projects/3/views/1) |
-| Как работать с Codex? | [Правила проекта](AGENTS.md) и [инструкции ролей](docs/contributing/codex.md) |
-| Где можно запускать поиск? | [Проверка среды](docs/planning/epic-0.md) |
-| Как устроено хранение? | [Целевая модель v0.3](docs/architecture/data-model.md) |
-| Как разделены модули? | [Проект backend v0.1](docs/architecture/backend-architecture.md) |
-| Как описать новое поведение? | [Шаблон спецификации](docs/specs/template.md) |
+| Вопрос                       | Документ                                                                      |
+| ---------------------------- | ----------------------------------------------------------------------------- |
+| Что входит в первый релиз?   | [План MVP](docs/planning/mvp-plan.md)                                         |
+| Что сейчас в работе?         | [GitHub Project](https://github.com/users/vanokk/projects/3/views/1)          |
+| Как работать с Codex?        | [Правила проекта](AGENTS.md) и [инструкции ролей](docs/contributing/codex.md) |
+| Где можно запускать поиск?   | [Проверка среды](docs/planning/epic-0.md)                                     |
+| Как устроено хранение?       | [Целевая модель v0.3](docs/architecture/data-model.md)                        |
+| Как разделены модули?        | [Проект backend v0.1](docs/architecture/backend-architecture.md)              |
+| Как описать новое поведение? | [Шаблон спецификации](docs/specs/template.md)                                 |
 
 ## Соглашения разработки
 
@@ -57,11 +57,11 @@ curl -fsS http://127.0.0.1:3000/api/health
 
 При работающих приложениях оба запроса возвращают HTTP 200 и `{"status":"ok"}`. Next направляет запрос к локальному NestJS и сверяет ответ с общей Zod-схемой. При недоступности API или нарушении контракта маршрут Next возвращает HTTP 503. Для сборки остановите приложения и выполните `npm run build` в корне.
 
-| Workspace | Назначение |
-|---|---|
-| `apps/web` | Next.js App Router, Tailwind CSS, экран JobScout и серверный маршрут проверки API |
-| `apps/api` | NestJS, `GET /health` на `127.0.0.1:3001` |
-| `packages/shared` | Общая Zod-схема и выведенный из неё тип ответа |
+| Workspace         | Назначение                                                                        |
+| ----------------- | --------------------------------------------------------------------------------- |
+| `apps/web`        | Next.js App Router, Tailwind CSS, экран JobScout и серверный маршрут проверки API |
+| `apps/api`        | NestJS, `GET /health` на `127.0.0.1:3001`                                         |
+| `packages/shared` | Общая Zod-схема и выведенный из неё тип ответа                                    |
 
 Все три пакета используют TypeScript strict и один корневой `package-lock.json`. Сборка компилирует shared, API и web в порядке зависимостей. [Пример экрана при работающем API](docs/screenshots/local-api.png).
 
