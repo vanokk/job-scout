@@ -1,4 +1,4 @@
-import { AuthTokenSchema, AuthUserSchema } from '@job-scout/shared';
+import { AuthTokenSchema } from '@job-scout/shared';
 
 const API_TIMEOUT_MS = 5_000;
 
@@ -15,13 +15,4 @@ export function fetchAuthApi(action: string, init?: RequestInit): Promise<Respon
     redirect: 'error',
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
-}
-
-export async function getAuthenticatedUser(sessionToken: string | undefined) {
-  if (!AuthTokenSchema.safeParse(sessionToken).success) return null;
-  const response = await fetchAuthApi('session', { headers: sessionCookieHeader(sessionToken) });
-  if (response.status === 401) return null;
-  if (!response.ok) throw new Error('Auth API unavailable');
-  const body: unknown = await response.json();
-  return AuthUserSchema.parse(body);
 }

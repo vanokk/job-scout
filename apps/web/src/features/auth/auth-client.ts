@@ -1,3 +1,5 @@
+import { AuthUserSchema } from '@job-scout/shared';
+
 type AuthAction =
   | 'register'
   | 'verify-email'
@@ -16,6 +18,21 @@ export class AuthRequestError extends Error {
   }
 }
 
+export function openAuthSessionChannel(): BroadcastChannel | undefined {
+  if (typeof BroadcastChannel !== 'undefined') return new BroadcastChannel('job-scout-session');
+}
+
+export async function fetchAuthSession(signal: AbortSignal) {
+  const response = await fetch('/api/auth/session', {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    signal,
+  });
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error('Auth API unavailable');
+  return AuthUserSchema.parse(await response.json());
+}
+
 export async function postAuth(
   action: AuthAction,
   data: Record<string, string> = {},
@@ -30,6 +47,11 @@ export async function postAuth(
   const result: unknown = response.status === 204 ? undefined : await response.json();
   if (!response.ok) {
     throw new AuthRequestError(response.status, readString(result, 'message') ?? '');
+  }
+  if (action === 'login' || action === 'logout' || action === 'password-reset/confirm') {
+    const channel = openAuthSessionChannel();
+    channel?.postMessage(null);
+    channel?.close();
   }
   return result;
 }

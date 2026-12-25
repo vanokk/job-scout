@@ -1,17 +1,22 @@
 import { expect, test as base } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
+import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { createPool } from 'mysql2/promise';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-const test = base.extend<{ authEmail: string }>({
-  authEmail: async ({ browserName }, use) => {
+const test = base.extend<{ authEmails: [string, string] }>({
+  authEmails: async ({ browserName }, use) => {
     const email = `e2e-${browserName}-${randomUUID()}@example.test`;
+    const emails: [string, string] = [
+      email,
+      `switched-${browserName}-${randomUUID()}@example.test`,
+    ];
     const pool = createTestPool();
     try {
-      await use(email);
+      await use(emails);
     } finally {
       try {
-        await pool.execute('DELETE FROM users WHERE email = ?', [email]);
+        await pool.execute('DELETE FROM users WHERE email IN (?, ?)', emails);
       } finally {
         await pool.end();
       }
@@ -23,8 +28,9 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
   page,
   context,
   browser,
-  authEmail: email,
+  authEmails: [email],
 }) => {
+  test.skip(process.env.PLAYWRIGHT_PRODUCTION === '1', 'Exercises the development inbox UI.');
   const password = 'first-password-123';
   const newPassword = 'second-password-456';
 
@@ -134,12 +140,119 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
   }
 });
 
-async function useLocalEmail(page: Page, email: string) {
+for (const switchAccount of [false, true]) {
+  test(`revalidates account on Back after another tab ${switchAccount ? 'switches accounts' : 'logs out'}`, async ({
+    page,
+    context,
+    authEmails: [email, otherEmail],
+    baseURL,
+  }) => {
+    if (!baseURL) throw new Error('Playwright baseURL was not configured');
+    const password = 'history-password-123';
+    await createVerifiedAccount(context, baseURL, email, password);
+    if (switchAccount) await createVerifiedAccount(context, baseURL, otherEmail, password);
+    await page.goto('/login');
+    await login(page, email, password);
+    await expect(page.getByText(email, { exact: true })).toBeVisible();
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await page.getByRole('link', { name: 'JobScout' }).click();
+    await page.getByRole('link', { name: 'Аккаунт' }).click();
+    await expect(page.getByText(email, { exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'JobScout' }).click();
+    await expect(page).toHaveURL('/');
+
+    const otherTab = await context.newPage();
+    await otherTab.goto('/account');
+    await otherTab.getByRole('button', { name: 'Выйти' }).click();
+    await expect(otherTab).toHaveURL('/login');
+    if (switchAccount) {
+      await login(otherTab, otherEmail, password);
+      await expect(otherTab.getByText(otherEmail, { exact: true })).toBeVisible();
+    }
+
+    await page.bringToFront();
+    await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+    const oldEmailObserver = await observeEmailInsertions(page, email);
+    await page.goBack();
+    if (switchAccount) {
+      await expect(page).toHaveURL('/account');
+      await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
+      const accountDocument = await context.request.get('/account');
+      expect(accountDocument.ok()).toBe(true);
+      expect(await accountDocument.text()).not.toContain(otherEmail);
+    } else {
+      await expect(page).toHaveURL('/login');
+    }
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+    expect(await oldEmailObserver.evaluate((read) => read())).toBe(false);
+    await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+  });
+}
+
+async function observeEmailInsertions(page: Page, email: string) {
+  return page.evaluateHandle((value) => {
+    let seen = false;
+    const containsEmail = (node: Node) => node.textContent?.includes(value);
+    const inspect = (records: MutationRecord[]) => {
+      seen ||= records.some(
+        ({ type, target, oldValue, addedNodes }) =>
+          (type === 'characterData' && (containsEmail(target) || oldValue?.includes(value))) ||
+          Array.from(addedNodes).some(containsEmail),
+      );
+    };
+    const observer = new MutationObserver(inspect);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      characterDataOldValue: true,
+    });
+    return () => {
+      inspect(observer.takeRecords());
+      observer.disconnect();
+      return seen;
+    };
+  }, email);
+}
+
+async function createVerifiedAccount(
+  context: BrowserContext,
+  origin: string,
+  email: string,
+  password: string,
+) {
+  const headers = { origin };
+  const registration = await context.request.post('/api/auth/register', {
+    headers,
+    data: { email, password },
+  });
+  expect(registration.status()).toBe(202);
+  const inbox = await context.request.post(
+    process.env.PLAYWRIGHT_LOCAL_INBOX_URL ?? '/api/auth/local-email',
+    {
+      headers: { ...headers, [LOCAL_INBOX_KEY_HEADER]: localInboxKey() },
+      data: { email, kind: 'verification' },
+    },
+  );
+  expect(inbox.status()).toBe(200);
+  const { token } = await inbox.json();
+  const verification = await context.request.post('/api/auth/verify-email', {
+    headers,
+    data: { token, password },
+  });
+  expect(verification.status()).toBe(200);
+}
+
+function localInboxKey() {
   const key = process.env.PLAYWRIGHT_LOCAL_INBOX_KEY;
   if (!key) throw new Error('Playwright local inbox key was not initialized');
+  return key;
+}
+
+async function useLocalEmail(page: Page, email: string) {
   await page.getByText('Локальная тестовая почта', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Email получателя' }).fill(email);
-  await page.getByLabel('Ключ локальной почты').fill(key);
+  await page.getByLabel('Ключ локальной почты').fill(localInboxKey());
   await page.getByRole('button', { name: 'Вставить код из письма' }).click();
   await expect(page.getByRole('status')).toContainText('Код вставлен');
   await expect(page.getByRole('textbox', { name: 'Код из письма' })).toBeFocused();
