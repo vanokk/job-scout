@@ -85,6 +85,7 @@ describe('email/password authentication API', () => {
         'user_sessions',
         'users',
       ]);
+      await expectAuthSchema(migrationPool);
 
       if (!existingAuthData) {
         await migrationPool.query('DROP TABLE `user_sessions`');
@@ -117,6 +118,7 @@ describe('email/password authentication API', () => {
           'user_sessions',
           'users',
         ]);
+        await expectAuthSchema(migrationPool);
       }
     } finally {
       await migrationPool.end();
@@ -276,6 +278,31 @@ function listAuthTables(pool: ReturnType<typeof createPool>) {
      WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('users', 'auth_tokens', 'user_sessions')`,
     [databaseOptions.database],
   );
+}
+
+async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<void> {
+  const expectedColumns: Record<string, string[]> = {
+    users: ['id', 'email', 'password_hash', 'email_verified_at', 'created_at', 'updated_at'],
+    auth_tokens: ['id', 'user_id', 'type', 'token_hash', 'expires_at', 'consumed_at', 'created_at'],
+    user_sessions: [
+      'id',
+      'user_id',
+      'token_hash',
+      'expires_at',
+      'revoked_at',
+      'last_seen_at',
+      'created_at',
+    ],
+  };
+
+  for (const [tableName, expected] of Object.entries(expectedColumns)) {
+    const [rows] = await pool.execute<(RowDataPacket & { column_name: string })[]>(
+      `SELECT COLUMN_NAME AS column_name FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
+      [databaseOptions.database, tableName],
+    );
+    expect(rows.map((row) => row.column_name)).toEqual(expected);
+  }
 }
 
 function requiredValue(name: string): string {

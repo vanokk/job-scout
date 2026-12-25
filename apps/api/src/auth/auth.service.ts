@@ -21,6 +21,7 @@ type UserRow = RowDataPacket & {
 };
 
 type AuthTokenRow = RowDataPacket & { id: string; user_id: string; consumed_at: Date | null };
+type SessionRow = RowDataPacket & { user_id: string };
 
 export type AuthUser = { id: string; email: string };
 export type LoginResult = { user: AuthUser; sessionToken: string };
@@ -159,24 +160,41 @@ export class AuthService {
 
   async getSession(sessionToken: string): Promise<AuthUser> {
     const tokenHash = hashOpaqueToken(sessionToken);
-    await this.database.pool.execute(
-      `UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP(3)
-       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(3)`,
-      [tokenHash],
-    );
-    const [rows] = await this.database.pool.execute<(RowDataPacket & AuthUser)[]>(
-      `SELECT users.id, users.email
-       FROM user_sessions
-       INNER JOIN users ON users.id = user_sessions.user_id
-       WHERE user_sessions.token_hash = ?
-         AND user_sessions.revoked_at IS NULL
-         AND user_sessions.expires_at > UTC_TIMESTAMP(3)
-       LIMIT 1`,
-      [tokenHash],
-    );
-    const user = rows[0];
-    if (!user) throw new AuthError('session_expired');
-    return { id: user.id, email: user.email };
+    const connection = await this.database.pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [sessionRows] = await connection.execute<SessionRow[]>(
+        `SELECT user_id FROM user_sessions
+         WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(3)
+         LIMIT 1`,
+        [tokenHash],
+      );
+      const session = sessionRows[0];
+      if (!session) throw new AuthError('session_expired');
+
+      const user = await this.lockUser(connection, session.user_id);
+      if (!user) throw new AuthError('session_expired');
+      const [activeSessions] = await connection.execute<SessionRow[]>(
+        `SELECT user_id FROM user_sessions
+         WHERE token_hash = ? AND user_id = ? AND revoked_at IS NULL
+           AND expires_at > UTC_TIMESTAMP(3)
+         LIMIT 1 FOR UPDATE`,
+        [tokenHash, session.user_id],
+      );
+      if (!activeSessions[0]) throw new AuthError('session_expired');
+
+      await connection.execute(
+        'UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP(3) WHERE token_hash = ?',
+        [tokenHash],
+      );
+      await connection.commit();
+      return { id: user.id, email: user.email };
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
   }
 
   async logout(sessionToken: string | undefined): Promise<void> {
