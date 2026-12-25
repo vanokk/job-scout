@@ -193,7 +193,12 @@ for (const switchAccount of [false, true]) {
   });
 }
 
-for (const transport of ['BroadcastChannel', 'storage events', 'mixed windows']) {
+for (const transport of [
+  'BroadcastChannel',
+  'storage events',
+  'mixed windows',
+  'dropped BroadcastChannel messages',
+]) {
   test(`updates a visible account on switch and logout via ${transport}`, async ({
     page,
     context,
@@ -208,6 +213,13 @@ for (const transport of ['BroadcastChannel', 'storage events', 'mixed windows'])
     } else if (transport === 'mixed windows') {
       await page.addInitScript(() => {
         Object.defineProperty(window, 'BroadcastChannel', { value: undefined });
+      });
+    } else if (transport === 'dropped BroadcastChannel messages') {
+      await context.addInitScript(() => {
+        const postMessage = BroadcastChannel.prototype.postMessage;
+        BroadcastChannel.prototype.postMessage = function (message: unknown) {
+          if (this.name !== 'job-scout-session') postMessage.call(this, message);
+        };
       });
     }
     const password = 'active-account-password-123';

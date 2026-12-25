@@ -10,7 +10,7 @@ type AuthAction =
   | 'local-email';
 
 const sessionChangeKey = 'job-scout-session';
-const storageFallbackPrefix = 'storage:';
+const recentSessionChangeLimit = 32;
 
 export class AuthRequestError extends Error {
   constructor(
@@ -31,13 +31,20 @@ function openAuthSessionChannel(): BroadcastChannel | undefined {
 }
 
 export function subscribeToAuthSessionChanges(refreshSession: () => void): () => void {
+  const recentIds: string[] = [];
   const channel = openAuthSessionChannel();
-  channel?.addEventListener('message', refreshSession);
+
+  function handleChange(id: unknown) {
+    if (typeof id !== 'string' || recentIds.includes(id)) return;
+    recentIds.push(id);
+    if (recentIds.length > recentSessionChangeLimit) recentIds.shift();
+    refreshSession();
+  }
+
+  channel?.addEventListener('message', (event: MessageEvent<unknown>) => handleChange(event.data));
 
   function handleStorage(event: StorageEvent) {
-    if (event.key !== sessionChangeKey || event.newValue === null) return;
-    // When both windows have a channel, it already delivers the notification.
-    if (!channel || event.newValue.startsWith(storageFallbackPrefix)) refreshSession();
+    if (event.key === sessionChangeKey) handleChange(event.newValue);
   }
 
   window.addEventListener('storage', handleStorage);
@@ -48,16 +55,21 @@ export function subscribeToAuthSessionChanges(refreshSession: () => void): () =>
 }
 
 function notifyAuthSessionChange() {
+  const id = crypto.getRandomValues(new Uint32Array(2)).join('-');
   const channel = openAuthSessionChannel();
   if (channel) {
-    channel.postMessage(null);
-    channel.close();
+    try {
+      channel.postMessage(id);
+    } catch {
+      // Storage can still deliver the notification if posting to the channel fails.
+    } finally {
+      channel.close();
+    }
   }
 
   try {
-    // Other windows may lack a channel. A changed marker notifies them without session data.
-    const transport = channel ? 'broadcast:' : storageFallbackPrefix;
-    window.localStorage.setItem(sessionChangeKey, `${transport}${Math.random()}`);
+    // Either transport can deliver the same marker without sending session data.
+    window.localStorage.setItem(sessionChangeKey, id);
   } catch {
     // Storage can be blocked. Focus and visibility changes still revalidate the session.
   }
