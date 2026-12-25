@@ -11,7 +11,12 @@
   inset: 0 0 0 44%;
   background:
     radial-gradient(circle at 72% 50%, #fff 0 3px, #c2d6ff55 4px 11px, transparent 12px),
-    repeating-radial-gradient(circle at 72% 50%, transparent 0 32px, #c2d6ff38 33px 34px, transparent 35px 52px),
+    repeating-radial-gradient(
+      circle at 72% 50%,
+      transparent 0 32px,
+      #c2d6ff38 33px 34px,
+      transparent 35px 52px
+    ),
     conic-gradient(from 25deg at 72% 50%, #c2d6ff55, transparent 27%),
     linear-gradient(#c2d6ff23 1px, transparent 1px) 0 0 / 24px 24px,
     linear-gradient(90deg, #c2d6ff23 1px, transparent 1px) 0 0 / 24px 24px;

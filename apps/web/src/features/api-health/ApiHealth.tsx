@@ -31,10 +31,7 @@ export function ApiHealth() {
 
   useEffect(() => {
     const controller = new AbortController();
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(CLIENT_TIMEOUT_MS),
-    ]);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(CLIENT_TIMEOUT_MS)]);
 
     async function checkHealth() {
       try {
@@ -76,7 +73,9 @@ export function ApiHealth() {
           </h2>
           <div role="status" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
             {/* Light Badge adapted from TailAdmin Free. See apps/web/TAILADMIN-LICENSE. */}
-            <span className={`inline-flex w-fit items-center gap-2 rounded-lg px-2.5 py-1 text-sm font-medium ${details.badge}`}>
+            <span
+              className={`inline-flex w-fit items-center gap-2 rounded-lg px-2.5 py-1 text-sm font-medium ${details.badge}`}
+            >
               <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
               {details.label}
             </span>

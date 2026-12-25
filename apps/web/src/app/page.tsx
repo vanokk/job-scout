@@ -27,7 +27,10 @@ export default function Home() {
           aria-labelledby="home-title"
         >
           <div className={styles.hero__radar} aria-hidden="true" />
-          <h1 id="home-title" className="max-w-lg text-3xl font-semibold tracking-tight sm:text-5xl">
+          <h1
+            id="home-title"
+            className="max-w-lg text-3xl font-semibold tracking-tight sm:text-5xl"
+          >
             Обзор JobScout
           </h1>
           <p className="mt-4 max-w-sm text-base leading-relaxed text-brand-100 sm:text-lg">
