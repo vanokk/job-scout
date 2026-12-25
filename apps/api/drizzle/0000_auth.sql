@@ -1,4 +1,4 @@
-CREATE TABLE `users` (
+CREATE TABLE IF NOT EXISTS `users` (
 	`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	`email` VARCHAR(254) NOT NULL,
 	`password_hash` VARCHAR(255) NULL,
@@ -10,7 +10,7 @@ CREATE TABLE `users` (
 );
 --> statement-breakpoint
 
-CREATE TABLE `auth_tokens` (
+CREATE TABLE IF NOT EXISTS `auth_tokens` (
 	`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	`user_id` BIGINT UNSIGNED NOT NULL,
 	`type` ENUM('email_verification','password_reset') NOT NULL,
@@ -26,7 +26,7 @@ CREATE TABLE `auth_tokens` (
 );
 --> statement-breakpoint
 
-CREATE TABLE `user_sessions` (
+CREATE TABLE IF NOT EXISTS `user_sessions` (
 	`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	`user_id` BIGINT UNSIGNED NOT NULL,
 	`token_hash` BINARY(32) NOT NULL,

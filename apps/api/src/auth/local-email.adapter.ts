@@ -11,10 +11,13 @@ export type LocalEmailMessage = {
 export class LocalEmailAdapter {
   private readonly messages: LocalEmailMessage[] = [];
 
-  async send(message: LocalEmailMessage): Promise<void> {
+  constructor() {
     if (process.env.NODE_ENV === 'production') {
-      throw new Error('The local email adapter is disabled in production');
+      throw new Error('Production email adapter is not configured');
     }
+  }
+
+  async send(message: LocalEmailMessage): Promise<void> {
     this.messages.push(message);
   }
 
