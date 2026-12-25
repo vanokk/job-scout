@@ -48,6 +48,12 @@ describe('email/password authentication API', () => {
         );
         migrationAlreadyApplied = migrationRows.length > 0;
       }
+      if (!migrationAlreadyApplied && existingAuthTables.length > 0) {
+        throw new Error(
+          'Auth tables exist without the migration record; inspect and recover the partial migration before retrying',
+        );
+      }
+
       let existingAuthData = false;
       for (const tableName of existingAuthTables) {
         const [rows] = await migrationPool.query<
@@ -55,28 +61,8 @@ describe('email/password authentication API', () => {
         >(`SELECT COUNT(*) AS row_count FROM \`${tableName}\``);
         existingAuthData ||= Number(rows[0]?.row_count) > 0;
       }
-      if (!migrationAlreadyApplied) {
-        if (existingAuthData) {
-          throw new Error(
-            'Auth tables contain data without the matching Drizzle migration record; refusing to alter them',
-          );
-        }
 
-        if (existingAuthTables.length === 0) {
-          await migrationPool.query(`
-            CREATE TABLE \`users\` (
-              \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-              \`email\` VARCHAR(254) NOT NULL,
-              \`password_hash\` VARCHAR(255) NULL,
-              \`email_verified_at\` DATETIME(3) NULL,
-              \`created_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-              \`updated_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-              PRIMARY KEY (\`id\`),
-              UNIQUE KEY \`users_email_uq\` (\`email\`)
-            )
-          `);
-        }
-      }
+      if (!migrationAlreadyApplied) await expectPartialMigrationStops(migrationPool);
 
       await migrate(drizzle(migrationPool), { migrationsFolder: 'apps/api/drizzle' });
       const [tableRows] = await listAuthTables(migrationPool);
@@ -99,18 +85,7 @@ describe('email/password authentication API', () => {
         const [rolledBackTables] = await listAuthTables(migrationPool);
         expect(rolledBackTables).toHaveLength(0);
 
-        await migrationPool.query(`
-          CREATE TABLE IF NOT EXISTS \`users\` (
-            \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            \`email\` VARCHAR(254) NOT NULL,
-            \`password_hash\` VARCHAR(255) NULL,
-            \`email_verified_at\` DATETIME(3) NULL,
-            \`created_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-            \`updated_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-            PRIMARY KEY (\`id\`),
-            UNIQUE KEY \`users_email_uq\` (\`email\`)
-          )
-        `);
+        await expectPartialMigrationStops(migrationPool);
         await migrate(drizzle(migrationPool), { migrationsFolder: 'apps/api/drizzle' });
         const [restoredTables] = await listAuthTables(migrationPool);
         expect(restoredTables.map((row) => row.table_name).sort()).toEqual([
@@ -281,28 +256,159 @@ function listAuthTables(pool: ReturnType<typeof createPool>) {
 }
 
 async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<void> {
-  const expectedColumns: Record<string, string[]> = {
-    users: ['id', 'email', 'password_hash', 'email_verified_at', 'created_at', 'updated_at'],
-    auth_tokens: ['id', 'user_id', 'type', 'token_hash', 'expires_at', 'consumed_at', 'created_at'],
+  const expectedColumns: Record<string, Array<[string, string, string, string]>> = {
+    users: [
+      ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
+      ['email', 'varchar(254)', 'NO', ''],
+      ['password_hash', 'varchar(255)', 'YES', ''],
+      ['email_verified_at', 'datetime(3)', 'YES', ''],
+      ['created_at', 'datetime(3)', 'NO', ''],
+      ['updated_at', 'datetime(3)', 'NO', ''],
+    ],
+    auth_tokens: [
+      ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
+      ['user_id', 'bigint(20) unsigned', 'NO', ''],
+      ['type', "enum('email_verification','password_reset')", 'NO', ''],
+      ['token_hash', 'binary(32)', 'NO', ''],
+      ['expires_at', 'datetime(3)', 'NO', ''],
+      ['consumed_at', 'datetime(3)', 'YES', ''],
+      ['created_at', 'datetime(3)', 'NO', ''],
+    ],
     user_sessions: [
-      'id',
-      'user_id',
-      'token_hash',
-      'expires_at',
-      'revoked_at',
-      'last_seen_at',
-      'created_at',
+      ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
+      ['user_id', 'bigint(20) unsigned', 'NO', ''],
+      ['token_hash', 'binary(32)', 'NO', ''],
+      ['expires_at', 'datetime(3)', 'NO', ''],
+      ['revoked_at', 'datetime(3)', 'YES', ''],
+      ['last_seen_at', 'datetime(3)', 'NO', ''],
+      ['created_at', 'datetime(3)', 'NO', ''],
     ],
   };
 
   for (const [tableName, expected] of Object.entries(expectedColumns)) {
-    const [rows] = await pool.execute<(RowDataPacket & { column_name: string })[]>(
-      `SELECT COLUMN_NAME AS column_name FROM information_schema.COLUMNS
+    const [rows] = await pool.execute<
+      (RowDataPacket & {
+        column_name: string;
+        column_type: string;
+        is_nullable: string;
+        extra: string;
+      })[]
+    >(
+      `SELECT COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type,
+              IS_NULLABLE AS is_nullable, EXTRA AS extra FROM information_schema.COLUMNS
        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
       [databaseOptions.database, tableName],
     );
-    expect(rows.map((row) => row.column_name)).toEqual(expected);
+    expect(
+      rows.map((row) => [
+        row.column_name,
+        row.column_type.toLowerCase(),
+        row.is_nullable,
+        row.extra.toLowerCase(),
+      ]),
+    ).toEqual(expected);
   }
+
+  const [indexes] = await pool.execute<
+    (RowDataPacket & {
+      table_name: string;
+      index_name: string;
+      non_unique: number;
+      sequence: number;
+      column_name: string;
+    })[]
+  >(
+    `SELECT TABLE_NAME AS table_name, INDEX_NAME AS index_name, NON_UNIQUE AS non_unique,
+            SEQ_IN_INDEX AS sequence, COLUMN_NAME AS column_name
+     FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ?
+       AND TABLE_NAME IN ('users', 'auth_tokens', 'user_sessions')
+     ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX`,
+    [databaseOptions.database],
+  );
+  expect(
+    indexes.map((row) => [
+      row.table_name,
+      row.index_name,
+      Number(row.non_unique),
+      Number(row.sequence),
+      row.column_name,
+    ]),
+  ).toEqual([
+    ['auth_tokens', 'PRIMARY', 0, 1, 'id'],
+    ['auth_tokens', 'auth_tokens_hash_uq', 0, 1, 'token_hash'],
+    ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 1, 'user_id'],
+    ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 2, 'type'],
+    ['auth_tokens', 'auth_tokens_user_type_expiry_idx', 1, 3, 'expires_at'],
+    ['auth_tokens', 'auth_tokens_expiry_idx', 1, 1, 'expires_at'],
+    ['user_sessions', 'PRIMARY', 0, 1, 'id'],
+    ['user_sessions', 'user_sessions_hash_uq', 0, 1, 'token_hash'],
+    ['user_sessions', 'user_sessions_user_revoked_idx', 1, 1, 'user_id'],
+    ['user_sessions', 'user_sessions_user_revoked_idx', 1, 2, 'revoked_at'],
+    ['user_sessions', 'user_sessions_expiry_idx', 1, 1, 'expires_at'],
+    ['users', 'PRIMARY', 0, 1, 'id'],
+    ['users', 'users_email_uq', 0, 1, 'email'],
+  ]);
+
+  const [foreignKeys] = await pool.execute<
+    (RowDataPacket & {
+      table_name: string;
+      constraint_name: string;
+      column_name: string;
+      referenced_table: string;
+      referenced_column: string;
+      delete_rule: string;
+    })[]
+  >(
+    `SELECT k.TABLE_NAME AS table_name, k.CONSTRAINT_NAME AS constraint_name,
+            k.COLUMN_NAME AS column_name, k.REFERENCED_TABLE_NAME AS referenced_table,
+            k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule
+     FROM information_schema.KEY_COLUMN_USAGE k
+     JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+       ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+          AND r.TABLE_NAME = k.TABLE_NAME
+     WHERE k.CONSTRAINT_SCHEMA = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+       AND k.TABLE_NAME IN ('users', 'auth_tokens', 'user_sessions')
+     ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME`,
+    [databaseOptions.database],
+  );
+  expect(
+    foreignKeys.map((row) => [
+      row.table_name,
+      row.constraint_name,
+      row.column_name,
+      row.referenced_table,
+      row.referenced_column,
+      row.delete_rule,
+    ]),
+  ).toEqual([
+    ['auth_tokens', 'auth_tokens_user_fk', 'user_id', 'users', 'id', 'CASCADE'],
+    ['user_sessions', 'user_sessions_user_fk', 'user_id', 'users', 'id', 'CASCADE'],
+  ]);
+}
+
+async function expectPartialMigrationStops(pool: ReturnType<typeof createPool>): Promise<void> {
+  await pool.query(`
+    CREATE TABLE users (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      email VARCHAR(254) NOT NULL,
+      password_hash VARCHAR(255) NULL,
+      email_verified_at DATETIME(3) NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (id), UNIQUE KEY users_email_uq (email)
+    )
+  `);
+
+  await expect(migrate(drizzle(pool), { migrationsFolder: 'apps/api/drizzle' })).rejects.toThrow();
+  const [partialTables] = await listAuthTables(pool);
+  expect(partialTables.map((row) => row.table_name)).toEqual(['users']);
+
+  const [migrationRows] = await pool.execute<(RowDataPacket & { id: number })[]>(
+    'SELECT id FROM `__drizzle_migrations` WHERE `created_at` = ? LIMIT 1',
+    [1798156800000],
+  );
+  expect(migrationRows).toHaveLength(0);
+  await pool.query('DROP TABLE `users`');
 }
 
 function requiredValue(name: string): string {
