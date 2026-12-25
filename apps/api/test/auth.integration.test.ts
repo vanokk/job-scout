@@ -48,16 +48,18 @@ describe('email/password authentication API', () => {
         );
         migrationAlreadyApplied = migrationRows.length > 0;
       }
+      let existingAuthData = false;
+      for (const tableName of existingAuthTables) {
+        const [rows] = await migrationPool.query<
+          (RowDataPacket & { row_count: number | string })[]
+        >(`SELECT COUNT(*) AS row_count FROM \`${tableName}\``);
+        existingAuthData ||= Number(rows[0]?.row_count) > 0;
+      }
       if (!migrationAlreadyApplied) {
-        for (const tableName of existingAuthTables) {
-          const [rows] = await migrationPool.query<
-            (RowDataPacket & { row_count: number | string })[]
-          >(`SELECT COUNT(*) AS row_count FROM \`${tableName}\``);
-          if (Number(rows[0]?.row_count) !== 0) {
-            throw new Error(
-              `Auth table ${tableName} already contains rows; refusing to change its schema`,
-            );
-          }
+        if (existingAuthData) {
+          throw new Error(
+            'Auth tables contain data without the matching Drizzle migration record; refusing to alter them',
+          );
         }
 
         if (existingAuthTables.length === 0) {
@@ -84,7 +86,7 @@ describe('email/password authentication API', () => {
         'users',
       ]);
 
-      if (!migrationAlreadyApplied && existingAuthTables.length === 0) {
+      if (!existingAuthData) {
         await migrationPool.query('DROP TABLE `user_sessions`');
         await migrationPool.query('DROP TABLE `auth_tokens`');
         await migrationPool.query('DROP TABLE `users`');
@@ -96,6 +98,18 @@ describe('email/password authentication API', () => {
         const [rolledBackTables] = await listAuthTables(migrationPool);
         expect(rolledBackTables).toHaveLength(0);
 
+        await migrationPool.query(`
+          CREATE TABLE IF NOT EXISTS \`users\` (
+            \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            \`email\` VARCHAR(254) NOT NULL,
+            \`password_hash\` VARCHAR(255) NULL,
+            \`email_verified_at\` DATETIME(3) NULL,
+            \`created_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+            \`updated_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+            PRIMARY KEY (\`id\`),
+            UNIQUE KEY \`users_email_uq\` (\`email\`)
+          )
+        `);
         await migrate(drizzle(migrationPool), { migrationsFolder: 'apps/api/drizzle' });
         const [restoredTables] = await listAuthTables(migrationPool);
         expect(restoredTables.map((row) => row.table_name).sort()).toEqual([

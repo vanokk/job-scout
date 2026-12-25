@@ -158,6 +158,12 @@ export class AuthService {
   }
 
   async getSession(sessionToken: string): Promise<AuthUser> {
+    const tokenHash = hashOpaqueToken(sessionToken);
+    await this.database.pool.execute(
+      `UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP(3)
+       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(3)`,
+      [tokenHash],
+    );
     const [rows] = await this.database.pool.execute<(RowDataPacket & AuthUser)[]>(
       `SELECT users.id, users.email
        FROM user_sessions
@@ -166,14 +172,10 @@ export class AuthService {
          AND user_sessions.revoked_at IS NULL
          AND user_sessions.expires_at > UTC_TIMESTAMP(3)
        LIMIT 1`,
-      [hashOpaqueToken(sessionToken)],
+      [tokenHash],
     );
     const user = rows[0];
     if (!user) throw new AuthError('session_expired');
-    await this.database.pool.execute(
-      'UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP(3) WHERE token_hash = ? AND revoked_at IS NULL',
-      [hashOpaqueToken(sessionToken)],
-    );
     return { id: user.id, email: user.email };
   }
 
