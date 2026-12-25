@@ -12,17 +12,25 @@ const port = Number(requiredValue('DB_TEST_PORT'));
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('DB_TEST_PORT must be a valid TCP port');
 }
+const host = requiredValue('DB_TEST_HOST');
+if (!['127.0.0.1', '::1', 'localhost'].includes(host)) {
+  throw new Error('DB_TEST_HOST must point to this machine');
+}
+const database = requiredValue('DB_TEST_DATABASE');
+if (database !== 'job_scout_test') {
+  throw new Error('DB_TEST_DATABASE must be job_scout_test');
+}
 
 let connection: Awaited<ReturnType<typeof createConnection>> | undefined;
 
 describe('MariaDB integration', () => {
   beforeAll(async () => {
     connection = await createConnection({
-      host: requiredValue('DB_TEST_HOST'),
+      host,
       port,
       user: requiredValue('DB_TEST_USER'),
       password: process.env.DB_TEST_PASSWORD ?? '',
-      database: requiredValue('DB_TEST_DATABASE'),
+      database,
       charset: 'utf8mb4',
       timezone: 'Z',
     });

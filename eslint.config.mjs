@@ -13,6 +13,10 @@ export default defineConfig([
     rules: { '@typescript-eslint/consistent-type-imports': 'error' },
   },
   {
+    files: ['apps/api/**/*.ts'],
+    rules: { '@typescript-eslint/consistent-type-imports': 'off' },
+  },
+  {
     files: ['**/*.mjs'],
     languageOptions: { globals: globals.nodeBuiltin },
   },

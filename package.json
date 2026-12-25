@@ -15,7 +15,7 @@
     "build": "tsc -b apps/api && npm run build -w @job-scout/web",
     "lint": "eslint . --max-warnings 0",
     "format:check": "prettier --check .",
-    "typecheck": "tsc -b apps/api && npm run typecheck -w @job-scout/web",
+    "typecheck": "tsc -b apps/api && npm run typecheck -w @job-scout/web && tsc --noEmit -p tsconfig.tests.json",
     "test": "vitest run",
     "test:integration": "node --env-file=.env.test ./node_modules/vitest/vitest.mjs run --config vitest.integration.config.mjs",
     "test:e2e": "playwright test",
