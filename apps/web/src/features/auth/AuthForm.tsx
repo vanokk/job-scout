@@ -74,13 +74,16 @@ export function AuthForm({
       }
       setNotice({ text: readString(result, 'message') ?? 'Готово.', isError: false });
     } catch (error) {
-      const text =
+      if (
         action === 'password-reset/confirm' &&
         error instanceof AuthRequestError &&
         error.code === 'invalid_token'
-          ? 'Код недействителен, уже использован или истёк.'
-          : authErrorMessage(error);
-      setNotice({ text, isError: true });
+      ) {
+        setErrors({ token: 'Код недействителен, уже использован или истёк.' });
+        focusField('token');
+      } else {
+        setNotice({ text: authErrorMessage(error), isError: true });
+      }
     } finally {
       setPending(false);
     }

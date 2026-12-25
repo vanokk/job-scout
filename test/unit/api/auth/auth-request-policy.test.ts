@@ -4,6 +4,7 @@ import {
   AuthRateLimit,
   isAllowedAuthOrigin,
   isLoopbackHttpOrigin,
+  matchesLocalInboxKey,
 } from '../../../../apps/api/src/auth/auth-request-policy';
 
 describe('auth request policy', () => {
@@ -23,6 +24,18 @@ describe('auth request policy', () => {
     expect(isAllowedAuthOrigin(localOrigin, undefined, false)).toBe(false);
     expect(isLoopbackHttpOrigin(httpsOrigin)).toBe(false);
     expect(isLoopbackHttpOrigin('http://127.0.0.1.example.test')).toBe(false);
+  });
+
+  test('requires an exact, well-formed local inbox key on both sides', () => {
+    const key = 'a1'.repeat(32);
+    expect(matchesLocalInboxKey(key, key)).toBe(true);
+    expect(matchesLocalInboxKey('b2'.repeat(32), key)).toBe(false);
+    expect(matchesLocalInboxKey(key.toUpperCase(), key)).toBe(false);
+    for (const invalid of [undefined, '', 'short', 'é'.repeat(64), `${key.slice(1)}\n`, [key]]) {
+      expect(matchesLocalInboxKey(invalid, key)).toBe(false);
+      expect(matchesLocalInboxKey(key, invalid)).toBe(false);
+      expect(matchesLocalInboxKey(invalid, invalid)).toBe(false);
+    }
   });
 
   test('isolates identities, actions and addresses, then resets at the window boundary', () => {

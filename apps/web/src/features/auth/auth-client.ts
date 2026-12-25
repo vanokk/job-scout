@@ -16,11 +16,15 @@ export class AuthRequestError extends Error {
   }
 }
 
-export async function postAuth(action: AuthAction, data: Record<string, string> = {}) {
+export async function postAuth(
+  action: AuthAction,
+  data: Record<string, string> = {},
+  headers?: Record<string, string>,
+) {
   const response = await fetch(`/api/auth/${action}`, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(data),
   });
   const result: unknown = response.status === 204 ? undefined : await response.json();

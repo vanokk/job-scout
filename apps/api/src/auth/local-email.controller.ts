@@ -2,16 +2,17 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Headers,
   HttpCode,
   NotFoundException,
   Post,
   UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
-import { AuthEmailSchema } from '@job-scout/shared';
+import { AuthEmailSchema, LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { z } from 'zod';
 
-import { isLoopbackHttpOrigin } from './auth-request-policy';
+import { isLoopbackHttpOrigin, matchesLocalInboxKey } from './auth-request-policy';
 import { AuthRequestGuard } from './auth-request.guard';
 import { LocalEmailAdapter, LOCAL_EMAIL_SUBJECTS } from './local-email.adapter';
 
@@ -28,11 +29,15 @@ export class LocalEmailController {
 
   @Post()
   @HttpCode(200)
-  readCode(@Body() input: unknown): { token: string } {
+  readCode(
+    @Body() input: unknown,
+    @Headers(LOCAL_INBOX_KEY_HEADER) key: unknown,
+  ): { token: string } {
     if (
       process.env.NODE_ENV !== 'development' ||
       process.env.AUTH_LOCAL_INBOX !== 'true' ||
-      !isLoopbackHttpOrigin(process.env.AUTH_ALLOWED_ORIGIN)
+      !isLoopbackHttpOrigin(process.env.AUTH_ALLOWED_ORIGIN) ||
+      !matchesLocalInboxKey(key, process.env.AUTH_LOCAL_INBOX_KEY)
     ) {
       throw new NotFoundException();
     }

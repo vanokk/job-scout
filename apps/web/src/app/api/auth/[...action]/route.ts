@@ -1,3 +1,4 @@
+import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import type { NextRequest } from 'next/server';
 
 import { fetchAuthApi, sessionCookieHeader } from '../../../../features/auth/auth-api.server';
@@ -38,6 +39,10 @@ async function proxyAuth(request: NextRequest, action: string): Promise<Response
     headers.set('content-type', 'application/json');
     const origin = request.headers.get('origin');
     if (origin !== null) headers.set('origin', origin);
+    if (action === 'local-email') {
+      const key = request.headers.get(LOCAL_INBOX_KEY_HEADER);
+      if (key !== null) headers.set(LOCAL_INBOX_KEY_HEADER, key);
+    }
     init.body = request.body;
     init.duplex = 'half';
   }

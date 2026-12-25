@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { drizzle } from 'drizzle-orm/mysql2';
 import { migrate } from 'drizzle-orm/mysql2/migrator';
@@ -28,11 +29,13 @@ let origin: string;
 let emailAdapter: LocalEmailAdapter;
 const createdEmails: string[] = [];
 const allowedOrigin = 'http://127.0.0.1:3100';
+const inboxKey = randomBytes(32).toString('hex');
 
 describe('email/password authentication API', () => {
   beforeAll(async () => {
     vi.stubEnv('AUTH_ALLOWED_ORIGIN', allowedOrigin);
     vi.stubEnv('AUTH_LOCAL_INBOX', 'true');
+    vi.stubEnv('AUTH_LOCAL_INBOX_KEY', inboxKey);
     vi.stubEnv('NODE_ENV', 'development');
     const migrationPool = createPool(databaseOptions);
     try {
@@ -308,23 +311,48 @@ describe('email/password authentication API', () => {
     ).toBe(400);
   });
 
-  test('keeps test email inaccessible without the explicit dev opt-in', async () => {
-    const data = { email: 'unused@example.test', kind: 'verification' };
+  test('only reads pending local email with the dev opt-in and matching key', async () => {
+    const email = `inbox-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const password = 'inbox-password-123';
+    expect((await request('POST', '/auth/register', { email, password })).status).toBe(202);
+
+    async function expectInboxDenied(key?: string) {
+      const response = await requestLocalEmail(email, 'verification', key);
+      expect(response.status).toBe(404);
+      expect(await response.json()).not.toHaveProperty('token');
+    }
+
     try {
       vi.stubEnv('AUTH_LOCAL_INBOX', 'false');
-      expect((await request('POST', '/auth/local-email', data)).status).toBe(404);
+      await expectInboxDenied(inboxKey);
       vi.stubEnv('AUTH_LOCAL_INBOX', 'true');
+      await expectInboxDenied();
+      await expectInboxDenied(randomBytes(32).toString('hex'));
+      vi.stubEnv('AUTH_LOCAL_INBOX_KEY', undefined);
+      await expectInboxDenied(inboxKey);
+      vi.stubEnv('AUTH_LOCAL_INBOX_KEY', inboxKey);
       vi.stubEnv('NODE_ENV', 'test');
-      expect((await request('POST', '/auth/local-email', data)).status).toBe(404);
+      await expectInboxDenied(inboxKey);
     } finally {
       vi.stubEnv('AUTH_LOCAL_INBOX', 'true');
+      vi.stubEnv('AUTH_LOCAL_INBOX_KEY', inboxKey);
       vi.stubEnv('NODE_ENV', 'development');
     }
+
+    const token = await localToken(email, 'verification');
+    expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
+    await expectInboxDenied(inboxKey);
   });
 });
 
+function requestLocalEmail(email: string, kind: 'verification' | 'reset', key?: string) {
+  const headers = key === undefined ? undefined : { [LOCAL_INBOX_KEY_HEADER]: key };
+  return request('POST', '/auth/local-email', { email, kind }, undefined, allowedOrigin, headers);
+}
+
 async function localToken(email: string, kind: 'verification' | 'reset'): Promise<string> {
-  const response = await request('POST', '/auth/local-email', { email, kind });
+  const response = await requestLocalEmail(email, kind, inboxKey);
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('no-store');
   const body: unknown = await response.json();
@@ -354,6 +382,7 @@ async function request(
   body?: unknown,
   sessionToken?: string,
   requestOrigin: string | null = allowedOrigin,
+  headers?: Record<string, string>,
 ): Promise<Response> {
   return fetch(`${origin}${path}`, {
     method,
@@ -361,6 +390,7 @@ async function request(
       ...(method === 'POST' && requestOrigin !== null ? { origin: requestOrigin } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       ...(sessionToken ? { cookie: `job_scout_session=${sessionToken}` } : {}),
+      ...headers,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });

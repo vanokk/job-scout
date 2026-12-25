@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const AUTH_PASSWORD_MIN_LENGTH = 8;
 export const AUTH_PASSWORD_MAX_LENGTH = 128;
+export const LOCAL_INBOX_KEY_HEADER = 'x-auth-local-inbox-key';
 export const AuthEmailSchema = z.string().trim().email().max(254);
 export const AuthPasswordSchema = z
   .string()

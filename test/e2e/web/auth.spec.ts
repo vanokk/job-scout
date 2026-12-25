@@ -1,7 +1,7 @@
 import { expect, test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { createPool } from 'mysql2/promise';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 const test = base.extend<{ authEmail: string }>({
   authEmail: async ({ browserName }, use) => {
@@ -45,6 +45,12 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
 
   await page.setViewportSize({ width: 768, height: 900 });
   await page.getByRole('link', { name: 'Подтвердить email' }).click();
+  const inboxWithoutKey = await context.request.post('/api/auth/local-email', {
+    headers: { origin: new URL(page.url()).origin },
+    data: { email, kind: 'verification' },
+  });
+  expect(inboxWithoutKey.status()).toBe(404);
+  expect(await inboxWithoutKey.json()).not.toHaveProperty('token');
   await useLocalEmail(page, email);
   await page.getByLabel('Пароль', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Подтвердить email' }).click();
@@ -96,11 +102,20 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
     await page.getByRole('button', { name: 'Запросить код' }).click();
     await expect(page.getByRole('status')).toContainText('отправлено письмо');
     await page.getByRole('link', { name: 'Уже есть код сброса' }).click();
-    await useLocalEmail(page, email);
+    const resetCode = page.getByRole('textbox', { name: 'Код из письма' });
+    await resetCode.fill(randomBytes(32).toString('base64url'));
     await page
       .getByLabel('Новый пароль', { exact: true })
       .and(page.locator('input'))
       .fill(newPassword);
+    await page.getByRole('button', { name: 'Сохранить новый пароль' }).click();
+    await expect(resetCode).toBeFocused();
+    await expect(resetCode).toHaveAttribute('aria-invalid', 'true');
+    await expect(resetCode).toHaveAccessibleDescription(
+      'Код недействителен, уже использован или истёк.',
+    );
+    await useLocalEmail(page, email);
+    await expect(resetCode).toHaveAttribute('aria-invalid', 'false');
     await page.getByRole('button', { name: 'Сохранить новый пароль' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Пароль изменён' })).toBeVisible();
 
@@ -120,8 +135,11 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
 });
 
 async function useLocalEmail(page: Page, email: string) {
+  const key = process.env.AUTH_LOCAL_INBOX_KEY;
+  if (!key) throw new Error('Playwright auth requires AUTH_LOCAL_INBOX_KEY');
   await page.getByText('Локальная тестовая почта', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Email получателя' }).fill(email);
+  await page.getByLabel('Ключ локальной почты').fill(key);
   await page.getByRole('button', { name: 'Вставить код из письма' }).click();
   await expect(page.getByRole('status')).toContainText('Код вставлен');
   await expect(page.getByRole('textbox', { name: 'Код из письма' })).toBeFocused();

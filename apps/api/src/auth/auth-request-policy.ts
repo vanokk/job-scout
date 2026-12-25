@@ -1,3 +1,5 @@
+import { timingSafeEqual } from 'node:crypto';
+
 const AUTH_ATTEMPTS_PER_WINDOW = 10;
 const AUTH_ADDRESS_ATTEMPTS_PER_WINDOW = 100;
 const AUTH_WINDOW_MS = 60_000;
@@ -16,6 +18,15 @@ export function isAllowedAuthOrigin(
 export function isLoopbackHttpOrigin(origin: string | undefined): boolean {
   const url = origin ? URL.parse(origin) : null;
   return url?.protocol === 'http:' && url.origin === origin && url.hostname === '127.0.0.1';
+}
+
+export function matchesLocalInboxKey(candidate: unknown, configured: unknown): boolean {
+  if (!isLocalInboxKey(configured) || !isLocalInboxKey(candidate)) return false;
+  return timingSafeEqual(Buffer.from(candidate, 'ascii'), Buffer.from(configured, 'ascii'));
+}
+
+function isLocalInboxKey(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/i.test(value);
 }
 
 export class AuthRateLimit {
