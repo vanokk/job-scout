@@ -10,7 +10,13 @@ export default defineConfig({
   use: { baseURL },
   webServer: {
     command: 'npm run dev',
-    env: { PORT: webPort, API_PORT: apiPort, API_BASE_URL: `http://${host}:${apiPort}` },
+    env: {
+      PORT: webPort,
+      API_PORT: apiPort,
+      API_BASE_URL: `http://${host}:${apiPort}`,
+      AUTH_ALLOWED_ORIGIN: baseURL,
+      AUTH_LOCAL_INBOX: 'true',
+    },
     url: `${baseURL}/api/health`,
     reuseExistingServer: false,
   },

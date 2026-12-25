@@ -1,0 +1,50 @@
+type AuthAction =
+  | 'register'
+  | 'verify-email'
+  | 'login'
+  | 'password-reset/request'
+  | 'password-reset/confirm'
+  | 'logout'
+  | 'local-email';
+
+export class AuthRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+  }
+}
+
+export async function postAuth(action: AuthAction, data: Record<string, string> = {}) {
+  const response = await fetch(`/api/auth/${action}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  const result: unknown = response.status === 204 ? undefined : await response.json();
+  if (!response.ok) {
+    throw new AuthRequestError(response.status, readString(result, 'message') ?? '');
+  }
+  return result;
+}
+
+export function readString(value: unknown, key: 'message' | 'token'): string | undefined {
+  if (value === null || typeof value !== 'object') return;
+  const field: unknown = Reflect.get(value, key);
+  if (typeof field === 'string') return field;
+}
+
+export function authErrorMessage(error: unknown): string {
+  if (error instanceof AuthRequestError) {
+    if (error.status === 429) return 'Слишком много попыток. Попробуйте через минуту.';
+    if (error.status === 403) return 'Запрос отклонён. Откройте JobScout по настроенному адресу.';
+    if (error.code === 'invalid_credentials')
+      return 'Проверьте email и пароль. Email должен быть подтверждён.';
+    if (error.code === 'invalid_token')
+      return 'Проверьте код и пароль. Код мог истечь или уже быть использован.';
+    if (error.status === 400) return 'Проверьте введённые данные.';
+  }
+  return 'Не удалось выполнить запрос. Попробуйте ещё раз.';
+}

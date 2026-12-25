@@ -12,6 +12,9 @@ async function bootstrap(): Promise<void> {
   const openApiConfig = new DocumentBuilder()
     .setTitle('JobScout API')
     .setVersion('0.1.0')
+    .setDescription(
+      'Auth POST requests require Origin to match the configured AUTH_ALLOWED_ORIGIN.',
+    )
     .addCookieAuth('job_scout_session', { type: 'apiKey', in: 'cookie' }, 'session')
     .build();
   SwaggerModule.setup('openapi', app, SwaggerModule.createDocument(app, openApiConfig), {

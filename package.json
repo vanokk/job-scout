@@ -19,7 +19,7 @@
     "typecheck": "tsc -b apps/api && npm run typecheck -w @job-scout/web && tsc --noEmit -p tsconfig.tests.json",
     "test": "vitest run",
     "test:integration": "node --env-file=.env.test ./node_modules/vitest/vitest.mjs run --config vitest.integration.config.mjs",
-    "test:e2e": "playwright test",
+    "test:e2e": "node --env-file-if-exists=.env.test ./node_modules/@playwright/test/cli.js test",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test"
   },
   "devDependencies": {

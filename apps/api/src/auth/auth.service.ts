@@ -5,13 +5,11 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import { AuthError } from './auth.errors';
 import { createOpaqueToken, hashOpaqueToken, hashPassword, verifyPassword } from './auth-crypto';
-import { LocalEmailAdapter } from './local-email.adapter';
+import { LocalEmailAdapter, LOCAL_EMAIL_SUBJECTS } from './local-email.adapter';
 
 const VERIFICATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const RESET_LIFETIME_MS = 60 * 60 * 1000;
 const SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
-const VERIFICATION_SUBJECT = 'Подтверждение email JobScout';
-const RESET_SUBJECT = 'Сброс пароля JobScout';
 
 type UserRow = RowDataPacket & {
   id: string;
@@ -54,7 +52,12 @@ export class AuthService {
       }
 
       let userId = existingRows[0]?.id;
-      if (!userId) {
+      if (userId) {
+        await connection.execute('UPDATE users SET password_hash = ? WHERE id = ?', [
+          passwordHash,
+          userId,
+        ]);
+      } else {
         const [result] = await connection.execute<ResultSetHeader>(
           'INSERT INTO users (email, password_hash) VALUES (?, ?)',
           [email, passwordHash],
@@ -82,7 +85,7 @@ export class AuthService {
     if (delivery) {
       await this.email.send({
         to: delivery.userEmail,
-        subject: VERIFICATION_SUBJECT,
+        subject: LOCAL_EMAIL_SUBJECTS.verification,
         text: `Токен подтверждения: ${delivery.token}`,
         token: delivery.token,
       });
@@ -90,15 +93,18 @@ export class AuthService {
     return { message: 'Если адрес можно зарегистрировать, на него отправлено письмо.' };
   }
 
-  async verifyEmail(token: string): Promise<{ message: string }> {
+  async verifyEmail(token: string, password: string): Promise<{ message: string }> {
     const connection = await this.database.pool.getConnection();
     try {
       await connection.beginTransaction();
       const tokenRow = await this.findToken(connection, token, 'email_verification');
       if (!tokenRow) throw new AuthError('invalid_token');
-      await this.lockUser(connection, tokenRow.user_id);
+      const user = await this.lockUser(connection, tokenRow.user_id);
       const validToken = await this.findToken(connection, token, 'email_verification', true);
       if (!validToken || validToken.id !== tokenRow.id) throw new AuthError('invalid_token');
+      if (!user?.password_hash || !(await verifyPassword(password, user.password_hash))) {
+        throw new AuthError('invalid_token');
+      }
 
       await connection.execute(
         'UPDATE users SET email_verified_at = COALESCE(email_verified_at, UTC_TIMESTAMP(3)) WHERE id = ?',
@@ -236,7 +242,7 @@ export class AuthService {
     if (delivery) {
       await this.email.send({
         to: delivery.userEmail,
-        subject: RESET_SUBJECT,
+        subject: LOCAL_EMAIL_SUBJECTS.reset,
         text: `Токен сброса пароля: ${delivery.token}`,
         token: delivery.token,
       });

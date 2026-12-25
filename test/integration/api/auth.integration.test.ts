@@ -6,7 +6,7 @@ import { createPool } from 'mysql2/promise';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import { randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
 import { LocalEmailAdapter } from '../../../apps/api/src/auth/local-email.adapter';
 import { AppModule } from '../../../apps/api/src/app.module';
@@ -27,9 +27,13 @@ let app: INestApplication;
 let origin: string;
 let emailAdapter: LocalEmailAdapter;
 const createdEmails: string[] = [];
+const allowedOrigin = 'http://127.0.0.1:3100';
 
 describe('email/password authentication API', () => {
   beforeAll(async () => {
+    vi.stubEnv('AUTH_ALLOWED_ORIGIN', allowedOrigin);
+    vi.stubEnv('AUTH_LOCAL_INBOX', 'true');
+    vi.stubEnv('NODE_ENV', 'development');
     const migrationPool = createPool(databaseOptions);
     try {
       const [existingAuthTables] = await listAuthTables(migrationPool);
@@ -133,6 +137,7 @@ describe('email/password authentication API', () => {
   afterAll(async () => {
     for (const email of createdEmails) await cleanupUser(email);
     await app?.close();
+    vi.unstubAllEnvs();
   });
 
   test('registers, verifies once, logs in, logs out, resets with one-use tokens and revokes sessions', async () => {
@@ -140,7 +145,13 @@ describe('email/password authentication API', () => {
     createdEmails.push(email);
     const initialPassword = 'initial-password-123';
     const newPassword = 'updated-password-456';
+    const stalePassword = 'stale-pending-password';
 
+    expect(
+      (await request('POST', '/auth/register', { email, password: stalePassword })).status,
+    ).toBe(202);
+    const staleToken = emailAdapter.takeLatest(email, 'Подтверждение email JobScout')?.token;
+    expect(Boolean(staleToken)).toBe(true);
     const registerResponse = await request('POST', '/auth/register', {
       email: ` ${email.toUpperCase()} `,
       password: initialPassword,
@@ -154,15 +165,32 @@ describe('email/password authentication API', () => {
         })
       ).status,
     ).toBe(401);
-    const verification = emailAdapter.takeLatest(email, 'Подтверждение email JobScout');
-    expect(verification?.token).toBeTruthy();
+    const verification = await localToken(email, 'verification');
 
+    expect(
+      (await request('POST', '/auth/verify-email', { token: staleToken, password: stalePassword }))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await request('POST', '/auth/verify-email', {
+          token: verification,
+          password: stalePassword,
+        })
+      ).status,
+    ).toBe(400);
     const verifyResponse = await request('POST', '/auth/verify-email', {
-      token: verification?.token,
+      token: verification,
+      password: initialPassword,
     });
     expect(verifyResponse.status).toBe(200);
     expect(
-      (await request('POST', '/auth/verify-email', { token: verification?.token })).status,
+      (
+        await request('POST', '/auth/verify-email', {
+          token: verification,
+          password: initialPassword,
+        })
+      ).status,
     ).toBe(400);
 
     expect(
@@ -175,19 +203,49 @@ describe('email/password authentication API', () => {
     expect(loginResponse.status).toBe(200);
     expect(loginResponse.headers.get('set-cookie')).toMatch(/HttpOnly/i);
     expect(loginResponse.headers.get('set-cookie')).toMatch(/SameSite=Lax/i);
+    expect(loginResponse.headers.get('set-cookie')).toMatch(/Path=\//i);
+    expect(loginResponse.headers.get('set-cookie')).not.toMatch(/;\s*(Domain|Secure)([=;]|$)/i);
+    expect(loginResponse.headers.get('cache-control')).toBe('no-store');
     const firstCookie = cookieValue(loginResponse);
     expect(firstCookie).toBeTruthy();
     expect((await request('GET', '/auth/session', undefined, firstCookie)).status).toBe(200);
 
-    expect((await request('POST', '/auth/logout', undefined, firstCookie)).status).toBe(204);
+    const secureOrigin = 'https://jobscout.example.test';
+    let secondCookie: string | undefined;
+    try {
+      vi.stubEnv('AUTH_ALLOWED_ORIGIN', secureOrigin);
+      const secondLogin = await request(
+        'POST',
+        '/auth/login',
+        { email, password: initialPassword },
+        undefined,
+        secureOrigin,
+      );
+      expect(secondLogin.headers.get('set-cookie')).toMatch(/;\s*Secure(?=;|$)/i);
+      secondCookie = cookieValue(secondLogin);
+      expect(secondCookie).toBeTruthy();
+    } finally {
+      vi.stubEnv('AUTH_ALLOWED_ORIGIN', allowedOrigin);
+    }
+
+    const blockedLogout = await request('POST', '/auth/logout', undefined, firstCookie, null);
+    expect(blockedLogout.status).toBe(403);
+    expect((await request('GET', '/auth/session', undefined, firstCookie)).status).toBe(200);
+    const logout = await request('POST', '/auth/logout', undefined, firstCookie);
+    expect(logout.status).toBe(204);
+    expect(logout.headers.get('set-cookie')).toMatch(/job_scout_session=;/);
     expect((await request('GET', '/auth/session', undefined, firstCookie)).status).toBe(401);
 
-    const secondLogin = await request('POST', '/auth/login', { email, password: initialPassword });
-    const secondCookie = cookieValue(secondLogin);
-    expect(secondCookie).toBeTruthy();
+    expect((await request('GET', '/auth/session', undefined, secondCookie)).status).toBe(200);
+    const thirdLogin = await request('POST', '/auth/login', { email, password: initialPassword });
+    const thirdCookie = cookieValue(thirdLogin);
+    expect(thirdCookie).toBeTruthy();
+    const otherEmail = `other-${email}`;
+    createdEmails.push(otherEmail);
+    const otherCookie = await createSecondAccount(otherEmail, initialPassword);
     expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
     expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
-    const resetTokenA = emailAdapter.takeLatest(email, 'Сброс пароля JobScout')?.token;
+    const resetTokenA = await localToken(email, 'reset');
     const resetTokenB = emailAdapter.takeLatest(email, 'Сброс пароля JobScout')?.token;
     expect(resetTokenA).toBeTruthy();
     expect(resetTokenB).toBeTruthy();
@@ -204,6 +262,10 @@ describe('email/password authentication API', () => {
     ]);
     expect(resetResults.map((result) => result.status).sort()).toEqual([200, 400]);
     expect((await request('GET', '/auth/session', undefined, secondCookie)).status).toBe(401);
+    expect((await request('GET', '/auth/session', undefined, thirdCookie)).status).toBe(401);
+    const otherSession = await request('GET', '/auth/session', undefined, otherCookie);
+    expect(otherSession.status).toBe(200);
+    expect(await otherSession.json()).toMatchObject({ email: otherEmail });
     expect(
       (await request('POST', '/auth/login', { email, password: initialPassword })).status,
     ).toBe(401);
@@ -217,17 +279,86 @@ describe('email/password authentication API', () => {
     });
     expect(await knownAccountResponse.json()).toEqual(await unknownAccountResponse.json());
   });
+
+  test('rejects unauthorized origins and throttles a sequence of auth attempts', async () => {
+    const data = { email: 'unused@example.test' };
+    for (const badOrigin of [
+      null,
+      'null',
+      'http://127.0.0.1:3101',
+      `${allowedOrigin}.example.test`,
+    ]) {
+      expect((await request('POST', '/auth/register', data, undefined, badOrigin)).status).toBe(
+        403,
+      );
+    }
+
+    const replies = await Promise.all(
+      Array.from({ length: 11 }, () => request('POST', '/auth/register', data)),
+    );
+    expect(replies.some((reply) => reply.status === 400)).toBe(true);
+    const throttled = replies.find((reply) => reply.status === 429);
+    expect(Number(throttled?.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(throttled?.headers.get('cache-control')).toBe('no-store');
+    expect(
+      (await request('POST', '/auth/register', { email: '  UNUSED@EXAMPLE.TEST  ' })).status,
+    ).toBe(429);
+    expect(
+      (await request('POST', '/auth/register', { email: 'another@example.test' })).status,
+    ).toBe(400);
+  });
+
+  test('keeps test email inaccessible without the explicit dev opt-in', async () => {
+    const data = { email: 'unused@example.test', kind: 'verification' };
+    try {
+      vi.stubEnv('AUTH_LOCAL_INBOX', 'false');
+      expect((await request('POST', '/auth/local-email', data)).status).toBe(404);
+      vi.stubEnv('AUTH_LOCAL_INBOX', 'true');
+      vi.stubEnv('NODE_ENV', 'test');
+      expect((await request('POST', '/auth/local-email', data)).status).toBe(404);
+    } finally {
+      vi.stubEnv('AUTH_LOCAL_INBOX', 'true');
+      vi.stubEnv('NODE_ENV', 'development');
+    }
+  });
 });
+
+async function localToken(email: string, kind: 'verification' | 'reset'): Promise<string> {
+  const response = await request('POST', '/auth/local-email', { email, kind });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  const body: unknown = await response.json();
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('token' in body) ||
+    typeof body.token !== 'string'
+  ) {
+    throw new Error('Local email code missing');
+  }
+  return body.token;
+}
+
+async function createSecondAccount(email: string, password: string): Promise<string | undefined> {
+  expect((await request('POST', '/auth/register', { email, password })).status).toBe(202);
+  const token = await localToken(email, 'verification');
+  expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
+  const response = await request('POST', '/auth/login', { email, password });
+  expect(response.status).toBe(200);
+  return cookieValue(response);
+}
 
 async function request(
   method: string,
   path: string,
   body?: unknown,
   sessionToken?: string,
+  requestOrigin: string | null = allowedOrigin,
 ): Promise<Response> {
   return fetch(`${origin}${path}`, {
     method,
     headers: {
+      ...(method === 'POST' && requestOrigin !== null ? { origin: requestOrigin } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       ...(sessionToken ? { cookie: `job_scout_session=${sessionToken}` } : {}),
     },
