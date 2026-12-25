@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "dev": "node scripts/check-api-port.mjs && tsc -b apps/api && concurrently --kill-others --names api,web \"npm run dev -w @job-scout/api\" \"npm run dev -w @job-scout/web\"",
-    "db:migrate:test": "node --env-file=.env.test ./node_modules/drizzle-kit/bin.cjs migrate --config=apps/api/drizzle.config.ts",
+    "db:migrate:test": "cd apps/api && node --env-file=../../.env.test ../../node_modules/drizzle-kit/bin.cjs migrate",
     "build": "tsc -b apps/api && npm run build -w @job-scout/web",
     "lint": "eslint . --max-warnings 0",
     "format:check": "prettier --check .",

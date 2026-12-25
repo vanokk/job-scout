@@ -135,8 +135,8 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
 });
 
 async function useLocalEmail(page: Page, email: string) {
-  const key = process.env.AUTH_LOCAL_INBOX_KEY;
-  if (!key) throw new Error('Playwright auth requires AUTH_LOCAL_INBOX_KEY');
+  const key = process.env.PLAYWRIGHT_LOCAL_INBOX_KEY;
+  if (!key) throw new Error('Playwright local inbox key was not initialized');
   await page.getByText('Локальная тестовая почта', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Email получателя' }).fill(email);
   await page.getByLabel('Ключ локальной почты').fill(key);

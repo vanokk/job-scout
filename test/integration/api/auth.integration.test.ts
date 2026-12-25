@@ -5,7 +5,9 @@ import { drizzle } from 'drizzle-orm/mysql2';
 import { migrate } from 'drizzle-orm/mysql2/migrator';
 import { createPool } from 'mysql2/promise';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { promisify } from 'node:util';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
@@ -30,6 +32,7 @@ let emailAdapter: LocalEmailAdapter;
 const createdEmails: string[] = [];
 const allowedOrigin = 'http://127.0.0.1:3100';
 const inboxKey = randomBytes(32).toString('hex');
+const runCommand = promisify(execFile);
 
 describe('email/password authentication API', () => {
   beforeAll(async () => {
@@ -71,7 +74,7 @@ describe('email/password authentication API', () => {
 
       if (!migrationAlreadyApplied) await expectPartialMigrationStops(migrationPool);
 
-      await migrate(drizzle(migrationPool), { migrationsFolder: 'apps/api/drizzle' });
+      await runCommand('npm', ['run', 'db:migrate:test']);
       const [tableRows] = await listAuthTables(migrationPool);
       expect(tableRows.map((row) => row.table_name).sort()).toEqual([
         'auth_tokens',
