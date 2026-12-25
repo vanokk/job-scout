@@ -9,6 +9,8 @@ type AuthAction =
   | 'logout'
   | 'local-email';
 
+const sessionChangeKey = 'job-scout-session';
+
 export class AuthRequestError extends Error {
   constructor(
     readonly status: number,
@@ -18,8 +20,44 @@ export class AuthRequestError extends Error {
   }
 }
 
-export function openAuthSessionChannel(): BroadcastChannel | undefined {
-  if (typeof BroadcastChannel !== 'undefined') return new BroadcastChannel('job-scout-session');
+function openAuthSessionChannel(): BroadcastChannel | undefined {
+  if (typeof BroadcastChannel !== 'function') return;
+  try {
+    return new BroadcastChannel(sessionChangeKey);
+  } catch {
+    // The browser may restrict access to BroadcastChannel.
+  }
+}
+
+export function subscribeToAuthSessionChanges(refreshSession: () => void): () => void {
+  const channel = openAuthSessionChannel();
+  if (channel) {
+    channel.addEventListener('message', refreshSession);
+    return () => channel.close();
+  }
+
+  function handleStorage(event: StorageEvent) {
+    if (event.key === sessionChangeKey && event.newValue !== null) refreshSession();
+  }
+
+  window.addEventListener('storage', handleStorage);
+  return () => window.removeEventListener('storage', handleStorage);
+}
+
+function notifyAuthSessionChange() {
+  const channel = openAuthSessionChannel();
+  if (channel) {
+    channel.postMessage(null);
+    channel.close();
+    return;
+  }
+
+  try {
+    // Storage events require a changed value. The marker contains no session data.
+    window.localStorage.setItem(sessionChangeKey, String(Math.random()));
+  } catch {
+    // Storage can be blocked. Focus and visibility changes still revalidate the session.
+  }
 }
 
 export async function fetchAuthSession(signal: AbortSignal) {
@@ -49,9 +87,7 @@ export async function postAuth(
     throw new AuthRequestError(response.status, readString(result, 'message') ?? '');
   }
   if (action === 'login' || action === 'logout' || action === 'password-reset/confirm') {
-    const channel = openAuthSessionChannel();
-    channel?.postMessage(null);
-    channel?.close();
+    notifyAuthSessionChange();
   }
   return result;
 }

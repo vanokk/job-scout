@@ -4,6 +4,8 @@ import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { createPool } from 'mysql2/promise';
 import { randomBytes, randomUUID } from 'node:crypto';
 
+const staleEmailKey = 'playwright:stale-email';
+
 const test = base.extend<{ authEmails: [string, string] }>({
   authEmails: async ({ browserName }, use) => {
     const email = `e2e-${browserName}-${randomUUID()}@example.test`;
@@ -151,6 +153,7 @@ for (const switchAccount of [false, true]) {
     const password = 'history-password-123';
     await createVerifiedAccount(context, baseURL, email, password);
     if (switchAccount) await createVerifiedAccount(context, baseURL, otherEmail, password);
+    await observeEmailInsertions(page, email);
     await page.goto('/login');
     await login(page, email, password);
     await expect(page.getByText(email, { exact: true })).toBeVisible();
@@ -172,7 +175,7 @@ for (const switchAccount of [false, true]) {
 
     await page.bringToFront();
     await expect(page.getByText(email, { exact: true })).toHaveCount(0);
-    const oldEmailObserver = await observeEmailInsertions(page, email);
+    await armEmailObserver(page);
     await page.goBack();
     if (switchAccount) {
       await expect(page).toHaveURL('/account');
@@ -183,36 +186,147 @@ for (const switchAccount of [false, true]) {
     } else {
       await expect(page).toHaveURL('/login');
     }
-    expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
-    expect(await oldEmailObserver.evaluate((read) => read())).toBe(false);
-    await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+    if (process.env.PLAYWRIGHT_PRODUCTION === '1') {
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+    }
+    await expectNoStaleEmail(page, email);
   });
 }
 
-async function observeEmailInsertions(page: Page, email: string) {
-  return page.evaluateHandle((value) => {
-    let seen = false;
-    const containsEmail = (node: Node) => node.textContent?.includes(value);
-    const inspect = (records: MutationRecord[]) => {
-      seen ||= records.some(
-        ({ type, target, oldValue, addedNodes }) =>
-          (type === 'characterData' && (containsEmail(target) || oldValue?.includes(value))) ||
-          Array.from(addedNodes).some(containsEmail),
-      );
-    };
-    const observer = new MutationObserver(inspect);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      characterDataOldValue: true,
+for (const transport of ['BroadcastChannel', 'storage events']) {
+  test(`updates a visible account on switch and logout via ${transport}`, async ({
+    page,
+    context,
+    authEmails: [email, otherEmail],
+    baseURL,
+  }) => {
+    if (!baseURL) throw new Error('Playwright baseURL was not configured');
+    if (transport === 'storage events') {
+      await context.addInitScript(() => {
+        Object.defineProperty(window, 'BroadcastChannel', { value: undefined });
+      });
+    }
+    const password = 'active-account-password-123';
+    await createVerifiedAccount(context, baseURL, email, password);
+    await createVerifiedAccount(context, baseURL, otherEmail, password);
+    await observeEmailInsertions(page, email);
+    await page.goto('/login');
+    await login(page, email, password);
+    const popupOpened = page.waitForEvent('popup');
+    await page.evaluate(() => {
+      window.open('/login', '_blank', 'popup,width=800,height=700');
     });
-    return () => {
-      inspect(observer.takeRecords());
-      observer.disconnect();
-      return seen;
+    const popup = await popupOpened;
+    await page.bringToFront();
+    await expect(page.getByText(email, { exact: true })).toBeVisible();
+    await expectVisibleDocuments(page, popup);
+
+    const pageChanges = await page.evaluateHandle(() => {
+      let changes = 0;
+      window.addEventListener('focus', (event) => {
+        if (event.isTrusted) changes++;
+      });
+      document.addEventListener('visibilitychange', () => changes++);
+      return () => changes;
+    });
+    const previousSession = await delayNextSession(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    expect(await previousSession.evaluate(({ emailReceived }) => emailReceived)).toBe(email);
+    await expect(page.getByRole('status')).toHaveText('Проверяем сессию…');
+    await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+    await armEmailObserver(page);
+
+    await login(popup, otherEmail, password);
+    await expect(popup.getByText(otherEmail, { exact: true })).toBeVisible();
+    await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
+    await previousSession.evaluate(async ({ release }) => {
+      release();
+      // Let the pending session handler and any resulting render finish.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    });
+    await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
+    await expectNoStaleEmail(page, email);
+    await expectVisibleDocuments(page, popup);
+
+    await popup.getByRole('button', { name: 'Выйти' }).click();
+    await expect(popup).toHaveURL('/login');
+    await expect(page).toHaveURL('/login');
+    await expect(page.getByText(otherEmail, { exact: true })).toHaveCount(0);
+    await expectNoStaleEmail(page, email);
+    await expectVisibleDocuments(page, popup);
+    expect(await pageChanges.evaluate((read) => read())).toBe(0);
+  });
+}
+
+async function delayNextSession(page: Page) {
+  return page.evaluateHandle(() => {
+    const fetch = window.fetch;
+    let receiveEmail: ((email: string) => void) | undefined;
+    const emailReceived = new Promise<string>((resolve) => {
+      receiveEmail = resolve;
+    });
+    let release: (() => void) | undefined;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    window.fetch = async (input, init) => {
+      if (input !== '/api/auth/session') return fetch(input, init);
+      window.fetch = fetch;
+      const response = await fetch(input, init);
+      const readJson = response.json.bind(response);
+      response.json = async () => {
+        const body = await readJson();
+        receiveEmail?.(body.email);
+        // The response body has already arrived, so aborting fetch cannot stop its delivery here.
+        await delayed;
+        return body;
+      };
+      return response;
     };
-  }, email);
+    return { emailReceived, release: () => release?.() };
+  });
+}
+
+async function expectVisibleDocuments(...pages: Page[]) {
+  for (const page of pages) {
+    expect(await page.evaluate(() => document.visibilityState)).toBe('visible');
+  }
+}
+
+async function observeEmailInsertions(page: Page, email: string) {
+  await page.addInitScript(
+    ({ email, key }) => {
+      const containsEmail = (node: Node) => node.textContent?.includes(email);
+      const observer = new MutationObserver((records) => {
+        if (sessionStorage.getItem(key) !== 'armed') return;
+        const seen = records.some(
+          ({ type, target, oldValue, addedNodes }) =>
+            (type === 'characterData' && (containsEmail(target) || oldValue?.includes(email))) ||
+            Array.from(addedNodes).some(containsEmail),
+        );
+        if (seen) sessionStorage.setItem(key, 'seen');
+      });
+      observer.observe(document, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        characterDataOldValue: true,
+      });
+    },
+    { email, key: staleEmailKey },
+  );
+}
+
+async function armEmailObserver(page: Page) {
+  // Keep the observer armed across full reloads from the development server.
+  await page.evaluate((key) => sessionStorage.setItem(key, 'armed'), staleEmailKey);
+}
+
+async function expectNoStaleEmail(page: Page, email: string) {
+  await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), staleEmailKey)).toBe('armed');
 }
 
 async function createVerifiedAccount(
@@ -285,6 +399,9 @@ function createTestPool() {
     port > 65535
   ) {
     throw new Error('Playwright auth requires a configured job_scout_test database');
+  }
+  if (!['127.0.0.1', '::1', 'localhost'].includes(DB_TEST_HOST)) {
+    throw new Error('DB_TEST_HOST must point to this machine');
   }
   return createPool({
     host: DB_TEST_HOST,

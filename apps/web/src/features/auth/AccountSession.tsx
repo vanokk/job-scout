@@ -5,7 +5,7 @@ import { useLayoutEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { LogoutButton } from './LogoutButton';
-import { fetchAuthSession, openAuthSessionChannel } from './auth-client';
+import { fetchAuthSession, subscribeToAuthSessionChanges } from './auth-client';
 import { authButtonClass } from './auth-styles';
 
 type Session = 'checking' | 'unavailable' | { email: string };
@@ -46,17 +46,18 @@ export function AccountSession() {
       if (event.persisted) refreshSession();
     }
 
-    const channel = openAuthSessionChannel();
-    channel?.addEventListener('message', refreshSession);
+    const unsubscribe = subscribeToAuthSessionChanges(refreshSession);
     document.addEventListener('visibilitychange', refreshSession);
+    window.addEventListener('focus', refreshSession);
     window.addEventListener('pagehide', clearSession);
     window.addEventListener('pageshow', handlePageShow);
     void checkSession();
 
     return () => {
       request?.abort();
-      channel?.close();
+      unsubscribe();
       document.removeEventListener('visibilitychange', refreshSession);
+      window.removeEventListener('focus', refreshSession);
       window.removeEventListener('pagehide', clearSession);
       window.removeEventListener('pageshow', handlePageShow);
     };
