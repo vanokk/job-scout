@@ -7,9 +7,12 @@ import { AuthPanel } from '../../features/auth/AuthPanel';
 
 export default async function AccountPage() {
   const token = (await cookies()).get('job_scout_session')?.value;
+  const headers = sessionCookieHeader(token);
+  if (!headers.cookie) redirect('/login');
+
   let unauthenticated = false;
   try {
-    const response = await fetchAuthApi('session', { headers: sessionCookieHeader(token) });
+    const response = await fetchAuthApi('session', { headers });
     unauthenticated = response.status === 401;
   } catch {
     // AccountSession shows a retry state if the API is temporarily unavailable.

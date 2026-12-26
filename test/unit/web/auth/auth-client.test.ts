@@ -53,3 +53,21 @@ test('notifies other tabs and skips an unused successful login response body', a
   expect(setItem).toHaveBeenCalledWith('job-scout-session', expect.any(String));
   expect(json).not.toHaveBeenCalled();
 });
+
+test('shows reset success when a successful response body is interrupted', async () => {
+  const setItem = vi.fn();
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: { setItem } }));
+  vi.stubGlobal('BroadcastChannel', undefined);
+  vi.stubGlobal('fetch', async () => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      throw new Error('connection closed while reading response body');
+    },
+  }));
+
+  await expect(
+    postAuth('password-reset/confirm', { token: 'used-token', password: 'new-password-123' }),
+  ).resolves.toEqual({ message: 'Пароль изменён.' });
+  expect(setItem).toHaveBeenCalledWith('job-scout-session', expect.any(String));
+});

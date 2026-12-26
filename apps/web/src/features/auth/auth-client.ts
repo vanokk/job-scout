@@ -105,7 +105,12 @@ export async function postAuth(
     notifyAuthSessionChange();
   }
   if (action === 'login' || response.status === 204) return;
-  return response.json();
+  try {
+    return await response.json();
+  } catch (error) {
+    if (action === 'password-reset/confirm') return { message: 'Пароль изменён.' };
+    throw error;
+  }
 }
 
 export function readString(value: unknown, key: 'message' | 'token'): string | undefined {
