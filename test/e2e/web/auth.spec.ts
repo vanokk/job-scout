@@ -37,6 +37,9 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
   const newPassword = 'second-password-456';
 
   await page.setViewportSize({ width: 375, height: 812 });
+  const protectedResponse = await context.request.get('/account', { maxRedirects: 0 });
+  expect(protectedResponse.status()).toBe(307);
+  expect(protectedResponse.headers().location).toBe('/login');
   await page.goto('/account');
   await expect(page).toHaveURL(/\/login$/);
   await page.getByRole('link', { name: 'Создать аккаунт' }).click();

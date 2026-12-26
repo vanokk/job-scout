@@ -97,12 +97,15 @@ export async function postAuth(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(data),
   });
+  if (
+    response.ok &&
+    (action === 'login' || action === 'logout' || action === 'password-reset/confirm')
+  ) {
+    notifyAuthSessionChange();
+  }
   const result: unknown = response.status === 204 ? undefined : await response.json();
   if (!response.ok) {
     throw new AuthRequestError(response.status, readString(result, 'message') ?? '');
-  }
-  if (action === 'login' || action === 'logout' || action === 'password-reset/confirm') {
-    notifyAuthSessionChange();
   }
   return result;
 }
