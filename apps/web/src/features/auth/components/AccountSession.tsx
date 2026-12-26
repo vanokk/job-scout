@@ -5,8 +5,8 @@ import { useLayoutEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { LogoutButton } from './LogoutButton';
-import { fetchAuthSession, subscribeToAuthSessionChanges } from './auth-client';
-import { authButtonClass } from './auth-styles';
+import { fetchAuthSession, subscribeToAuthSessionChanges } from '../auth-client';
+import { authButtonClass } from '../auth-styles';
 
 type Session = 'checking' | 'unavailable' | { email: string };
 

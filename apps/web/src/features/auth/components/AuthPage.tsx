@@ -1,7 +1,7 @@
 import { AuthForm } from './AuthForm';
 import { AuthPanel } from './AuthPanel';
-import { authForms } from './auth-forms';
-import type { AuthFormAction } from './auth-forms';
+import { authForms } from '../auth-forms';
+import type { AuthFormAction } from '../auth-forms';
 
 export function AuthPage({ action }: { action: AuthFormAction }) {
   const config = authForms[action];

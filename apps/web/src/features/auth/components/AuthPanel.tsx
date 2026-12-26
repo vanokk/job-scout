@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-import { authLinkClass } from './auth-styles';
+import { authLinkClass } from '../auth-styles';
 
 export function AuthPanel({ title, children }: { title: string; children: ReactNode }) {
   return (

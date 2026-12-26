@@ -1,9 +1,9 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
-import { AccountSession } from '../../features/auth/AccountSession';
+import { AccountSession } from '../../features/auth/components/AccountSession';
 import { fetchAuthApi, sessionCookieHeader } from '../../features/auth/auth-api.server';
-import { AuthPanel } from '../../features/auth/AuthPanel';
+import { AuthPanel } from '../../features/auth/components/AuthPanel';
 
 export default async function AccountPage() {
   const token = (await cookies()).get('job_scout_session')?.value;

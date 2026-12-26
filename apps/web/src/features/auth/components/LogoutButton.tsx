@@ -3,9 +3,9 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 
-import { authErrorMessage, postAuth } from './auth-client';
-import { authButtonClass } from './auth-styles';
-import { useAuthFormReady } from './useAuthFormReady';
+import { authErrorMessage, postAuth } from '../auth-client';
+import { authButtonClass } from '../auth-styles';
+import { useAuthFormReady } from '../useAuthFormReady';
 
 export function LogoutButton() {
   const ready = useAuthFormReady();

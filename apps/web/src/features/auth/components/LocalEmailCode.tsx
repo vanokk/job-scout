@@ -4,10 +4,10 @@ import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
-import { AuthRequestError, authErrorMessage, postAuth, readString } from './auth-client';
-import { validateAuthField } from './auth-forms';
-import { authButtonClass, authInputClass } from './auth-styles';
-import { useAuthFormReady } from './useAuthFormReady';
+import { AuthRequestError, authErrorMessage, postAuth, readString } from '../auth-client';
+import { validateAuthField } from '../auth-forms';
+import { authButtonClass, authInputClass } from '../auth-styles';
+import { useAuthFormReady } from '../useAuthFormReady';
 
 export function LocalEmailCode({
   kind,

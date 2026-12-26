@@ -5,11 +5,11 @@ import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import { LocalEmailCode } from './LocalEmailCode';
-import { AuthRequestError, authErrorMessage, postAuth, readString } from './auth-client';
-import { authForms, validateAuthField } from './auth-forms';
-import type { AuthFieldName, AuthFormAction } from './auth-forms';
-import { authButtonClass, authInputClass, authLinkClass } from './auth-styles';
-import { useAuthFormReady } from './useAuthFormReady';
+import { AuthRequestError, authErrorMessage, postAuth, readString } from '../auth-client';
+import { authForms, validateAuthField } from '../auth-forms';
+import type { AuthFieldName, AuthFormAction } from '../auth-forms';
+import { authButtonClass, authInputClass, authLinkClass } from '../auth-styles';
+import { useAuthFormReady } from '../useAuthFormReady';
 
 type FieldValues = Partial<Record<AuthFieldName, string>>;
 
