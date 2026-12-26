@@ -1,3 +1,5 @@
+import Link from 'next/link';
+
 import { ApiHealth } from '../features/api-health/ApiHealth';
 import styles from './Home.module.css';
 
@@ -15,9 +17,12 @@ export default function Home() {
             </span>
             <span className="text-lg font-bold tracking-tight">JobScout</span>
           </div>
-          <span className="text-right text-xs font-medium text-slate-600 sm:text-sm">
-            Локальная среда
-          </span>
+          <Link
+            href="/account"
+            className="text-sm font-semibold text-brand-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+          >
+            Аккаунт
+          </Link>
         </div>
       </header>
 

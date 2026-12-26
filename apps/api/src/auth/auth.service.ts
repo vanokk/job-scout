@@ -1,17 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { DatabaseService } from '../database/database.service';
 import { AuthError } from './auth.errors';
 import { createOpaqueToken, hashOpaqueToken, hashPassword, verifyPassword } from './auth-crypto';
-import { LocalEmailAdapter } from './local-email.adapter';
+import { LocalEmailAdapter, LOCAL_EMAIL_SUBJECTS } from './local-email.adapter';
 
 const VERIFICATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const RESET_LIFETIME_MS = 60 * 60 * 1000;
 const SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
-const VERIFICATION_SUBJECT = 'Подтверждение email JobScout';
-const RESET_SUBJECT = 'Сброс пароля JobScout';
+const REGISTRATION_ATTEMPTS = 3;
 
 type UserRow = RowDataPacket & {
   id: string;
@@ -38,67 +38,31 @@ export class AuthService {
   async register(emailInput: string, password: string): Promise<{ message: string }> {
     const email = normalizeEmail(emailInput);
     const passwordHash = await hashPassword(password);
-    const connection = await this.database.pool.getConnection();
-    let delivery: { token: string; userEmail: string } | undefined;
+    const token = await this.registerWithRetry(email, passwordHash);
 
-    try {
-      await connection.beginTransaction();
-      const [existingRows] = await connection.execute<UserRow[]>(
-        'SELECT id, email, password_hash, email_verified_at FROM users WHERE email = ? FOR UPDATE',
-        [email],
-      );
-
-      if (existingRows[0]?.email_verified_at) {
-        await connection.commit();
-        return { message: 'Если адрес можно зарегистрировать, на него отправлено письмо.' };
-      }
-
-      let userId = existingRows[0]?.id;
-      if (!userId) {
-        const [result] = await connection.execute<ResultSetHeader>(
-          'INSERT INTO users (email, password_hash) VALUES (?, ?)',
-          [email, passwordHash],
-        );
-        userId = String(result.insertId);
-      }
-
-      const token = await this.insertAuthToken(
-        connection,
-        userId,
-        'email_verification',
-        VERIFICATION_LIFETIME_MS,
-      );
-      delivery = { token, userEmail: email };
-      await connection.commit();
-    } catch (error) {
-      await connection.rollback();
-      if (isDuplicateKey(error))
-        return { message: 'Если адрес можно зарегистрировать, на него отправлено письмо.' };
-      throw error;
-    } finally {
-      connection.release();
-    }
-
-    if (delivery) {
+    if (token) {
       await this.email.send({
-        to: delivery.userEmail,
-        subject: VERIFICATION_SUBJECT,
-        text: `Токен подтверждения: ${delivery.token}`,
-        token: delivery.token,
+        to: email,
+        subject: LOCAL_EMAIL_SUBJECTS.verification,
+        text: `Токен подтверждения: ${token}`,
+        token,
       });
     }
     return { message: 'Если адрес можно зарегистрировать, на него отправлено письмо.' };
   }
 
-  async verifyEmail(token: string): Promise<{ message: string }> {
+  async verifyEmail(token: string, password: string): Promise<{ message: string }> {
     const connection = await this.database.pool.getConnection();
     try {
       await connection.beginTransaction();
       const tokenRow = await this.findToken(connection, token, 'email_verification');
       if (!tokenRow) throw new AuthError('invalid_token');
-      await this.lockUser(connection, tokenRow.user_id);
+      const user = await this.lockUser(connection, tokenRow.user_id);
       const validToken = await this.findToken(connection, token, 'email_verification', true);
       if (!validToken || validToken.id !== tokenRow.id) throw new AuthError('invalid_token');
+      if (!user?.password_hash || !(await verifyPassword(password, user.password_hash))) {
+        throw new AuthError('invalid_token');
+      }
 
       await connection.execute(
         'UPDATE users SET email_verified_at = COALESCE(email_verified_at, UTC_TIMESTAMP(3)) WHERE id = ?',
@@ -236,7 +200,7 @@ export class AuthService {
     if (delivery) {
       await this.email.send({
         to: delivery.userEmail,
-        subject: RESET_SUBJECT,
+        subject: LOCAL_EMAIL_SUBJECTS.reset,
         text: `Токен сброса пароля: ${delivery.token}`,
         token: delivery.token,
       });
@@ -275,6 +239,68 @@ export class AuthService {
       throw error;
     } finally {
       connection.release();
+    }
+  }
+
+  private async registerWithRetry(
+    email: string,
+    passwordHash: string,
+  ): Promise<string | undefined> {
+    for (let remaining = REGISTRATION_ATTEMPTS; ; remaining -= 1) {
+      const connection = await this.database.pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [rows] = await connection.execute<UserRow[]>(
+          'SELECT id, email, password_hash, email_verified_at FROM users WHERE email = ? FOR UPDATE',
+          [email],
+        );
+        const user = rows[0];
+        if (user?.email_verified_at) {
+          await connection.commit();
+          return;
+        }
+
+        let userId = user?.id;
+        if (userId) {
+          await connection.execute('UPDATE users SET password_hash = ? WHERE id = ?', [
+            passwordHash,
+            userId,
+          ]);
+        } else {
+          const [result] = await connection.execute<ResultSetHeader>(
+            'INSERT INTO users (email, password_hash) VALUES (?, ?)',
+            [email, passwordHash],
+          );
+          userId = String(result.insertId);
+        }
+
+        const token = await this.insertAuthToken(
+          connection,
+          userId,
+          'email_verification',
+          VERIFICATION_LIFETIME_MS,
+        );
+        await connection.commit();
+        return token;
+      } catch (error) {
+        // A lock timeout can leave earlier statements in the transaction active.
+        await connection.rollback().catch((rollbackError: unknown) => {
+          connection.destroy();
+          throw rollbackError;
+        });
+        if (hasDatabaseErrorCode(error, 'ER_DUP_ENTRY')) return;
+        if (
+          remaining === 1 ||
+          !hasDatabaseErrorCode(error, 'ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT')
+        ) {
+          throw error;
+        }
+      } finally {
+        connection.release();
+      }
+
+      // Missing emails can share an index gap. Stagger retries after returning the connection.
+      await delay(10 + Math.random() * 20);
     }
   }
 
@@ -328,8 +354,12 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-function isDuplicateKey(error: unknown): boolean {
+function hasDatabaseErrorCode(error: unknown, ...codes: string[]): boolean {
   return (
-    typeof error === 'object' && error !== null && 'code' in error && error.code === 'ER_DUP_ENTRY'
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    codes.includes(error.code)
   );
 }

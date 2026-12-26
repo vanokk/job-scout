@@ -11,21 +11,30 @@ import {
   Req,
   Res,
   UseFilters,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBody, ApiCookieAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  AUTH_PASSWORD_MAX_LENGTH,
+  AUTH_PASSWORD_MIN_LENGTH,
+  AuthCredentialsSchema,
+  AuthEmailRequestSchema,
+  AuthTokenAndPasswordSchema,
+} from '@job-scout/shared';
 import type { Request, Response } from 'express';
-import { z } from 'zod';
+import type { z } from 'zod';
 
 import { AuthService } from './auth.service';
 import { AuthError } from './auth.errors';
+import { AuthRequestGuard } from './auth-request.guard';
 
 const SESSION_COOKIE = 'job_scout_session';
 const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-const EmailSchema = z.string().trim().email().max(254);
-const PasswordSchema = z.string().min(8).max(128);
-const RegisterSchema = z.object({ email: EmailSchema, password: PasswordSchema }).strict();
-const TokenSchema = z.object({ token: z.string().min(40).max(100) }).strict();
-const ResetSchema = TokenSchema.extend({ password: PasswordSchema }).strict();
+const passwordProperty = {
+  type: 'string',
+  minLength: AUTH_PASSWORD_MIN_LENGTH,
+  maxLength: AUTH_PASSWORD_MAX_LENGTH,
+};
 
 @Catch(AuthError)
 class AuthExceptionFilter implements ExceptionFilter<AuthError> {
@@ -39,6 +48,7 @@ class AuthExceptionFilter implements ExceptionFilter<AuthError> {
 @ApiTags('auth')
 @Controller('auth')
 @UseFilters(AuthExceptionFilter)
+@UseGuards(AuthRequestGuard)
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
@@ -51,7 +61,7 @@ export class AuthController {
       required: ['email', 'password'],
       properties: {
         email: { type: 'string', format: 'email' },
-        password: { type: 'string', minLength: 8, maxLength: 128 },
+        password: passwordProperty,
       },
       additionalProperties: false,
     },
@@ -61,24 +71,25 @@ export class AuthController {
     description: 'A verification message was queued when registration is available.',
   })
   register(@Body() input: unknown): Promise<{ message: string }> {
-    const body = parse(RegisterSchema, input);
+    const body = parse(AuthCredentialsSchema, input);
     return this.auth.register(body.email, body.password);
   }
 
   @Post('verify-email')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Consume a one-time email verification token' })
+  @ApiOperation({ summary: 'Verify email with a one-time token and the registration password' })
   @ApiBody({
     schema: {
       type: 'object',
-      required: ['token'],
-      properties: { token: { type: 'string' } },
+      required: ['token', 'password'],
+      properties: { token: { type: 'string' }, password: passwordProperty },
       additionalProperties: false,
     },
   })
   @ApiResponse({ status: 200, description: 'Email verified.' })
-  verifyEmail(@Req() request: Request): Promise<{ message: string }> {
-    return this.auth.verifyEmail(parse(TokenSchema, request.body).token);
+  verifyEmail(@Body() input: unknown): Promise<{ message: string }> {
+    const { token, password } = parse(AuthTokenAndPasswordSchema, input);
+    return this.auth.verifyEmail(token, password);
   }
 
   @Post('login')
@@ -90,7 +101,7 @@ export class AuthController {
       required: ['email', 'password'],
       properties: {
         email: { type: 'string', format: 'email' },
-        password: { type: 'string', minLength: 8, maxLength: 128 },
+        password: passwordProperty,
       },
       additionalProperties: false,
     },
@@ -103,7 +114,7 @@ export class AuthController {
     @Body() input: unknown,
     @Res({ passthrough: true }) response: Response,
   ): Promise<{ user: { id: string; email: string } }> {
-    const body = parse(RegisterSchema, input);
+    const body = parse(AuthCredentialsSchema, input);
     return this.auth.login(body.email, body.password).then(({ user, sessionToken }) => {
       response.cookie(SESSION_COOKIE, sessionToken, cookieOptions());
       return { user };
@@ -139,7 +150,7 @@ export class AuthController {
     description: 'A generic response that does not reveal whether the account exists.',
   })
   requestPasswordReset(@Body() input: unknown): Promise<{ message: string }> {
-    const body = parse(z.object({ email: EmailSchema }).strict(), input);
+    const body = parse(AuthEmailRequestSchema, input);
     return this.auth.requestPasswordReset(body.email);
   }
 
@@ -152,7 +163,7 @@ export class AuthController {
       required: ['token', 'password'],
       properties: {
         token: { type: 'string' },
-        password: { type: 'string', minLength: 8, maxLength: 128 },
+        password: passwordProperty,
       },
       additionalProperties: false,
     },
@@ -162,7 +173,7 @@ export class AuthController {
     description: 'Password changed; previous sessions and reset tokens are revoked.',
   })
   resetPassword(@Body() input: unknown): Promise<{ message: string }> {
-    const body = parse(ResetSchema, input);
+    const body = parse(AuthTokenAndPasswordSchema, input);
     return this.auth.resetPassword(body.token, body.password);
   }
 
@@ -202,7 +213,9 @@ function cookieOptions() {
 function cookieAttributes() {
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure:
+      process.env.NODE_ENV === 'production' ||
+      process.env.AUTH_ALLOWED_ORIGIN?.startsWith('https:'),
     sameSite: 'lax' as const,
     path: '/',
   };

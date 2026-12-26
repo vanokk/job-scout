@@ -14,6 +14,10 @@ function createPoolOptions() {
   if (!isProduction && database !== 'job_scout_test') {
     throw new Error('DB_TEST_DATABASE must be job_scout_test outside production');
   }
+  const host = required(`${prefix}_HOST`);
+  if (!isProduction && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+    throw new Error('DB_TEST_HOST must point to this machine');
+  }
 
   const port = Number(required(`${prefix}_PORT`));
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -21,7 +25,7 @@ function createPoolOptions() {
   }
 
   return {
-    host: required(`${prefix}_HOST`),
+    host,
     port,
     user: required(`${prefix}_USER`),
     password: process.env[`${prefix}_PASSWORD`] ?? '',
