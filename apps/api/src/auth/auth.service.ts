@@ -17,7 +17,6 @@ type UserRow = RowDataPacket & {
   email: string;
   password_hash: string | null;
   email_verified_at: Date | null;
-  registration_completed_at: Date | null;
 };
 
 type AuthTokenRow = RowDataPacket & { id: string; user_id: string; consumed_at: Date | null };
@@ -44,13 +43,13 @@ export class AuthService {
   async login(emailInput: string, password: string): Promise<SessionResult> {
     const email = normalizeEmail(emailInput);
     const [rows] = await this.database.pool.execute<UserRow[]>(
-      'SELECT id, email, password_hash, email_verified_at, registration_completed_at FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, email, password_hash, email_verified_at FROM users WHERE email = ? LIMIT 1',
       [email],
     );
     const user = rows[0];
     const passwordHash = user?.password_hash ?? (await this.dummyPasswordHash);
     const passwordMatches = await verifyPassword(password, passwordHash);
-    if (!user || !isActive(user) || !user.password_hash || !passwordMatches) {
+    if (!user?.email_verified_at || !user.password_hash || !passwordMatches) {
       throw new AuthError('invalid_credentials');
     }
 
@@ -59,8 +58,7 @@ export class AuthService {
       await connection.beginTransaction();
       const currentUser = await this.lockUser(connection, user.id);
       if (
-        !currentUser ||
-        !isActive(currentUser) ||
+        !currentUser?.email_verified_at ||
         !currentUser.password_hash ||
         currentUser.password_hash !== user.password_hash
       ) {
@@ -92,7 +90,7 @@ export class AuthService {
       if (!session) throw new AuthError('session_expired');
 
       const user = await this.lockUser(connection, session.user_id);
-      if (!user || !isActive(user)) throw new AuthError('session_expired');
+      if (!user?.email_verified_at) throw new AuthError('session_expired');
       const [activeSessions] = await connection.execute<SessionRow[]>(
         `SELECT user_id FROM user_sessions
          WHERE token_hash = ? AND user_id = ? AND revoked_at IS NULL
@@ -131,11 +129,11 @@ export class AuthService {
     try {
       await connection.beginTransaction();
       const [rows] = await connection.execute<UserRow[]>(
-        'SELECT id, email, password_hash, email_verified_at, registration_completed_at FROM users WHERE email = ? FOR UPDATE',
+        'SELECT id, email, password_hash, email_verified_at FROM users WHERE email = ? FOR UPDATE',
         [email],
       );
       const user = rows[0];
-      if (user?.password_hash && isActive(user)) {
+      if (user?.email_verified_at && user.password_hash) {
         const token = await this.insertPasswordResetToken(connection, user.id);
         delivery = { token, userEmail: user.email };
       }
@@ -166,7 +164,7 @@ export class AuthService {
       const tokenRow = await this.findPasswordResetToken(connection, token);
       if (!tokenRow) throw new AuthError('invalid_token');
       const user = await this.lockUser(connection, tokenRow.user_id);
-      if (!user || !isActive(user)) throw new AuthError('invalid_token');
+      if (!user?.email_verified_at) throw new AuthError('invalid_token');
       const validToken = await this.findPasswordResetToken(connection, token, true);
       if (!validToken || validToken.id !== tokenRow.id) throw new AuthError('invalid_token');
 
@@ -234,8 +232,9 @@ export class AuthService {
     passwordHash: string,
   ): Promise<string> {
     try {
+      // The base API uses email_verified_at to protect active accounts during registration.
       const [result] = await connection.execute<ResultSetHeader>(
-        `INSERT INTO users (full_name, email, password_hash, registration_completed_at)
+        `INSERT INTO users (full_name, email, password_hash, email_verified_at)
          VALUES (?, ?, ?, UTC_TIMESTAMP(3))`,
         [fullName, email, passwordHash],
       );
@@ -286,15 +285,11 @@ export class AuthService {
 
   private async lockUser(connection: PoolConnection, userId: string): Promise<UserRow | undefined> {
     const [rows] = await connection.execute<UserRow[]>(
-      'SELECT id, email, password_hash, email_verified_at, registration_completed_at FROM users WHERE id = ? FOR UPDATE',
+      'SELECT id, email, password_hash, email_verified_at FROM users WHERE id = ? FOR UPDATE',
       [userId],
     );
     return rows[0];
   }
-}
-
-function isActive(user: UserRow): boolean {
-  return user.registration_completed_at !== null || user.email_verified_at !== null;
 }
 
 function normalizeEmail(email: string): string {

@@ -98,10 +98,10 @@ describe('email/password authentication API', () => {
         await migrationPool.query('DROP TABLE `auth_tokens`');
         await migrationPool.query('DROP TABLE `users`');
         const [rollbackResult] = await migrationPool.execute<ResultSetHeader>(
-          'DELETE FROM `__drizzle_migrations` WHERE `created_at` IN (?, ?)',
-          [1798156800000, 1798243200000],
+          'DELETE FROM `__drizzle_migrations` WHERE `created_at` IN (?, ?, ?)',
+          [1798156800000, 1798243200000, 1798329600000],
         );
-        expect(rollbackResult.affectedRows).toBe(2);
+        expect(rollbackResult.affectedRows).toBe(3);
         const [rolledBackTables] = await listAuthTables(migrationPool);
         expect(rolledBackTables).toHaveLength(0);
 
@@ -173,20 +173,28 @@ describe('email/password authentication API', () => {
     const { user } = await registration.json();
     expect(user).toEqual({ email, id: expect.any(String) });
     const [users] = await app.get(DatabaseService).pool.execute<RowDataPacket[]>(
-      `SELECT full_name, email_verified_at, registration_completed_at,
+      `SELECT full_name, email_verified_at,
               (SELECT COUNT(*) FROM auth_tokens WHERE user_id = users.id) AS token_count
        FROM users WHERE id = ?`,
       [user.id],
     );
+    // The base API uses this timestamp for login and to reject credential replacement.
     expect(users[0]).toMatchObject({
       full_name: fullName,
-      email_verified_at: null,
-      registration_completed_at: expect.any(Date),
+      email_verified_at: expect.any(Date),
       token_count: '0',
     });
+    const replacementPassword = 'replacement-password-789';
+    const duplicate = await registerAccount(email, replacementPassword);
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({ message: 'email_unavailable' });
+    expect(duplicate.headers.has('set-cookie')).toBe(false);
     expect(
-      (await request('POST', '/auth/login', { email, password: 'wrong-password-123' })).status,
+      (await request('POST', '/auth/login', { email, password: replacementPassword })).status,
     ).toBe(401);
+    expect(
+      (await request('POST', '/auth/login', { email, password: initialPassword })).status,
+    ).toBe(200);
     expect(registration.headers.get('set-cookie')).toMatch(/HttpOnly/i);
     expect(registration.headers.get('set-cookie')).toMatch(/SameSite=Lax/i);
     expect(registration.headers.get('set-cookie')).toMatch(/Path=\//i);
@@ -371,7 +379,7 @@ describe('email/password authentication API', () => {
     ).toBe(400);
 
     const [users] = await pool.execute<RowDataPacket[]>(
-      `SELECT full_name, password_hash, email_verified_at, registration_completed_at,
+      `SELECT full_name, password_hash, email_verified_at,
               (SELECT COUNT(*) FROM user_sessions WHERE user_id = users.id) AS session_count,
               (SELECT COUNT(*) FROM auth_tokens WHERE user_id = users.id) AS token_count
        FROM users WHERE id = ?`,
@@ -381,7 +389,6 @@ describe('email/password authentication API', () => {
       full_name: null,
       password_hash: passwordHash,
       email_verified_at: null,
-      registration_completed_at: null,
       session_count: '0',
       token_count: '1',
     });
@@ -611,7 +618,6 @@ async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<vo
       ['created_at', 'datetime(3)', 'NO', ''],
       ['updated_at', 'datetime(3)', 'NO', 'on update current_timestamp(3)'],
       ['full_name', 'varchar(120)', 'YES', ''],
-      ['registration_completed_at', 'datetime(3)', 'YES', ''],
     ],
     auth_tokens: [
       ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],
