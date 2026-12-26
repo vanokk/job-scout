@@ -23,6 +23,8 @@ export const users = mysqlTable(
     updatedAt: datetime('updated_at', { mode: 'date', fsp: 3 })
       .notNull()
       .default(sql`CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)`),
+    fullName: varchar('full_name', { length: 120 }),
+    registrationCompletedAt: datetime('registration_completed_at', { mode: 'date', fsp: 3 }),
   },
   (table) => [uniqueIndex('users_email_uq').on(table.email)],
 );

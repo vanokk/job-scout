@@ -1,4 +1,5 @@
-export type AuthErrorCode = 'invalid_credentials' | 'invalid_token' | 'session_expired';
+export type AuthErrorCode =
+  'email_unavailable' | 'invalid_credentials' | 'invalid_token' | 'session_expired';
 
 export class AuthError extends Error {
   constructor(readonly code: AuthErrorCode) {

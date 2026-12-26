@@ -2,7 +2,6 @@ import { AuthUserSchema } from '@job-scout/shared';
 
 type AuthAction =
   | 'register'
-  | 'verify-email'
   | 'login'
   | 'password-reset/request'
   | 'password-reset/confirm'
@@ -101,10 +100,11 @@ export async function postAuth(
     const result: unknown = response.status === 204 ? undefined : await response.json();
     throw new AuthRequestError(response.status, readString(result, 'message') ?? '');
   }
-  if (action === 'login' || action === 'logout' || action === 'password-reset/confirm') {
+  const signedIn = action === 'login' || action === 'register';
+  if (signedIn || action === 'logout' || action === 'password-reset/confirm') {
     notifyAuthSessionChange();
   }
-  if (action === 'login' || response.status === 204) return;
+  if (signedIn || response.status === 204) return;
   try {
     return await response.json();
   } catch (error) {
@@ -123,8 +123,8 @@ export function authErrorMessage(error: unknown): string {
   if (error instanceof AuthRequestError) {
     if (error.status === 429) return 'Слишком много попыток. Попробуйте через минуту.';
     if (error.status === 403) return 'Запрос отклонён. Откройте JobScout по настроенному адресу.';
-    if (error.code === 'invalid_credentials')
-      return 'Проверьте email и пароль. Email должен быть подтверждён.';
+    if (error.code === 'email_unavailable') return 'Этот email уже занят. Укажите другой адрес.';
+    if (error.code === 'invalid_credentials') return 'Проверьте email и пароль.';
     if (error.code === 'invalid_token')
       return 'Проверьте код и пароль. Код мог истечь или уже быть использован.';
     if (error.status === 400) return 'Проверьте введённые данные.';

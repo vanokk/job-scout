@@ -1,10 +1,7 @@
 import {
-  ArgumentsHost,
   BadRequestException,
   Body,
-  Catch,
   Controller,
-  ExceptionFilter,
   Get,
   HttpCode,
   Post,
@@ -15,17 +12,21 @@ import {
 } from '@nestjs/common';
 import { ApiBody, ApiCookieAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import {
+  AUTH_FULL_NAME_MAX_LENGTH,
   AUTH_PASSWORD_MAX_LENGTH,
   AUTH_PASSWORD_MIN_LENGTH,
   AuthCredentialsSchema,
   AuthEmailRequestSchema,
+  AuthRegistrationSchema,
   AuthTokenAndPasswordSchema,
 } from '@job-scout/shared';
 import type { Request, Response } from 'express';
 import type { z } from 'zod';
 
 import { AuthService } from './auth.service';
+import type { AuthUser } from './auth.service';
 import { AuthError } from './auth.errors';
+import { AuthExceptionFilter } from './auth-exception.filter';
 import { AuthRequestGuard } from './auth-request.guard';
 
 const SESSION_COOKIE = 'job_scout_session';
@@ -36,15 +37,6 @@ const passwordProperty = {
   maxLength: AUTH_PASSWORD_MAX_LENGTH,
 };
 
-@Catch(AuthError)
-class AuthExceptionFilter implements ExceptionFilter<AuthError> {
-  catch(exception: AuthError, host: ArgumentsHost): void {
-    const response = host.switchToHttp().getResponse<Response>();
-    const status = exception.code === 'invalid_token' ? 400 : 401;
-    response.status(status).json({ statusCode: status, message: exception.code });
-  }
-}
-
 @ApiTags('auth')
 @Controller('auth')
 @UseFilters(AuthExceptionFilter)
@@ -53,13 +45,14 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('register')
-  @HttpCode(202)
-  @ApiOperation({ summary: 'Register and send a local verification email' })
+  @HttpCode(201)
+  @ApiOperation({ summary: 'Create an active account and server-side session' })
   @ApiBody({
     schema: {
       type: 'object',
-      required: ['email', 'password'],
+      required: ['fullName', 'email', 'password'],
       properties: {
+        fullName: { type: 'string', minLength: 1, maxLength: AUTH_FULL_NAME_MAX_LENGTH },
         email: { type: 'string', format: 'email' },
         password: passwordProperty,
       },
@@ -67,29 +60,18 @@ export class AuthController {
     },
   })
   @ApiResponse({
-    status: 202,
-    description: 'A verification message was queued when registration is available.',
+    status: 201,
+    description: 'Account created and the session token set in an HttpOnly cookie.',
   })
-  register(@Body() input: unknown): Promise<{ message: string }> {
-    const body = parse(AuthCredentialsSchema, input);
-    return this.auth.register(body.email, body.password);
-  }
-
-  @Post('verify-email')
-  @HttpCode(200)
-  @ApiOperation({ summary: 'Verify email with a one-time token and the registration password' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['token', 'password'],
-      properties: { token: { type: 'string' }, password: passwordProperty },
-      additionalProperties: false,
-    },
-  })
-  @ApiResponse({ status: 200, description: 'Email verified.' })
-  verifyEmail(@Body() input: unknown): Promise<{ message: string }> {
-    const { token, password } = parse(AuthTokenAndPasswordSchema, input);
-    return this.auth.verifyEmail(token, password);
+  @ApiResponse({ status: 409, description: 'Email is already in use.' })
+  async register(
+    @Body() input: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ user: AuthUser }> {
+    const { fullName, email, password } = parse(AuthRegistrationSchema, input);
+    const { user, sessionToken } = await this.auth.register(fullName, email, password);
+    response.cookie(SESSION_COOKIE, sessionToken, cookieOptions());
+    return { user };
   }
 
   @Post('login')
@@ -113,7 +95,7 @@ export class AuthController {
   login(
     @Body() input: unknown,
     @Res({ passthrough: true }) response: Response,
-  ): Promise<{ user: { id: string; email: string } }> {
+  ): Promise<{ user: AuthUser }> {
     const body = parse(AuthCredentialsSchema, input);
     return this.auth.login(body.email, body.password).then(({ user, sessionToken }) => {
       response.cookie(SESSION_COOKIE, sessionToken, cookieOptions());
@@ -182,7 +164,7 @@ export class AuthController {
   @ApiCookieAuth('session')
   @ApiOperation({ summary: 'Return the user for a valid, unrevoked session cookie' })
   @ApiResponse({ status: 200, description: 'Current user.' })
-  getSession(@Req() request: Request): Promise<{ id: string; email: string }> {
+  getSession(@Req() request: Request): Promise<AuthUser> {
     const token = readSessionToken(request);
     if (!token) throw new AuthError('session_expired');
     return this.auth.getSession(token);

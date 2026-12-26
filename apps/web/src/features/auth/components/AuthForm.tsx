@@ -22,21 +22,22 @@ export function AuthForm({
 }) {
   const config = authForms[action];
   const ready = useAuthFormReady();
-  const [values, setValues] = useState<FieldValues>({});
+  const [values, setValues] = useState<Omit<FieldValues, 'confirmPassword'>>({});
   const [errors, setErrors] = useState<FieldValues>({});
   const [notice, setNotice] = useState<{ text: string; isError: boolean }>();
   const [pending, setPending] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const confirmPasswordRef = useRef<HTMLInputElement>(null);
   const successLink = notice && !notice.isError ? config.successLink : undefined;
 
   function setField(name: AuthFieldName, value: string) {
-    setValues((current) => ({ ...current, [name]: value }));
     setErrors((current) => ({ ...current, [name]: undefined }));
+    if (name !== 'confirmPassword') setValues((current) => ({ ...current, [name]: value }));
   }
 
   function focusField(name: string) {
     requestAnimationFrame(() => {
-      const input = formRef.current?.elements.namedItem(name);
+      const input = formRef.current?.elements.namedItem(`auth-${name}`);
       if (input instanceof HTMLInputElement) input.focus();
     });
   }
@@ -46,11 +47,12 @@ export function AuthForm({
     if (pending) return;
     const formErrors: FieldValues = {};
     const data: Record<string, string> = {};
-    for (const { name } of config.fields) {
-      const rawValue = values[name] ?? '';
-      const value = name === 'password' ? rawValue : rawValue.trim();
-      data[name] = value;
-      const error = validateAuthField(name, value);
+    for (const { name, type } of config.fields) {
+      const rawValue =
+        (name === 'confirmPassword' ? confirmPasswordRef.current?.value : values[name]) ?? '';
+      const value = type === 'password' ? rawValue : rawValue.trim();
+      if (name !== 'confirmPassword') data[name] = value;
+      const error = validateAuthField(name, value, values.password);
       if (error) formErrors[name] = error;
     }
 
@@ -66,7 +68,7 @@ export function AuthForm({
     try {
       const result = await postAuth(action, data);
       setValues({});
-      if (action === 'login') {
+      if (action === 'login' || action === 'register') {
         // A full navigation discards the router cache from before the session changed.
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination
         window.location.assign('/account');
@@ -101,18 +103,19 @@ export function AuthForm({
                 {label}
               </label>
               <input
+                ref={name === 'confirmPassword' ? confirmPasswordRef : undefined}
                 id={`auth-${name}`}
-                name={name}
+                name={name === 'confirmPassword' ? undefined : name}
                 type={type}
                 autoComplete={autoComplete}
-                autoCapitalize="none"
+                autoCapitalize={name === 'fullName' ? 'words' : 'none'}
                 spellCheck={false}
                 required
                 disabled={!ready}
                 className={authInputClass}
                 aria-invalid={Boolean(error)}
                 aria-describedby={description}
-                value={values[name] ?? ''}
+                value={name === 'confirmPassword' ? undefined : (values[name] ?? '')}
                 onChange={(event) => setField(name, event.target.value)}
               />
               {hint && (
@@ -142,9 +145,8 @@ export function AuthForm({
           </div>
         )}
       </form>
-      {showLocalEmail && config.inboxKind && (
+      {showLocalEmail && config.showResetInbox && (
         <LocalEmailCode
-          kind={config.inboxKind}
           onCode={(code) => {
             setField('token', code);
             focusField('token');

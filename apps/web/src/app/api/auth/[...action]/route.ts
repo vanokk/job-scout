@@ -5,7 +5,6 @@ import { fetchAuthApi, sessionCookieHeader } from '../../../../features/auth/aut
 
 const POST_ACTIONS = new Set([
   'register',
-  'verify-email',
   'login',
   'logout',
   'password-reset/request',

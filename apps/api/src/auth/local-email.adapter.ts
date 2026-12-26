@@ -1,10 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 const LOCAL_EMAIL_CAPACITY = 100;
-export const LOCAL_EMAIL_SUBJECTS = {
-  verification: 'Подтверждение email JobScout',
-  reset: 'Сброс пароля JobScout',
-};
+export const PASSWORD_RESET_SUBJECT = 'Сброс пароля JobScout';
 
 export type LocalEmailMessage = {
   to: string;
