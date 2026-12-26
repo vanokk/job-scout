@@ -425,5 +425,6 @@ function createTestPool() {
     user: DB_TEST_USER,
     password: DB_TEST_PASSWORD ?? '',
     database: DB_TEST_DATABASE,
+    connectionLimit: 1,
   });
 }

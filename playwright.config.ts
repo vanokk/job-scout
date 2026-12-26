@@ -22,6 +22,8 @@ if (production) process.env.PLAYWRIGHT_LOCAL_INBOX_URL = `${apiURL}/auth/local-e
 
 export default defineConfig({
   testDir: './test/e2e',
+  // The local test DB user is limited to six concurrent connections.
+  workers: 1,
   use: { baseURL },
   webServer: production
     ? [

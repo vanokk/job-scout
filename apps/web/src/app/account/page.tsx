@@ -1,7 +1,21 @@
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+
 import { AccountSession } from '../../features/auth/AccountSession';
+import { fetchAuthApi, sessionCookieHeader } from '../../features/auth/auth-api.server';
 import { AuthPanel } from '../../features/auth/AuthPanel';
 
-export default function AccountPage() {
+export default async function AccountPage() {
+  const token = (await cookies()).get('job_scout_session')?.value;
+  let unauthenticated = false;
+  try {
+    const response = await fetchAuthApi('session', { headers: sessionCookieHeader(token) });
+    unauthenticated = response.status === 401;
+  } catch {
+    // AccountSession shows a retry state if the API is temporarily unavailable.
+  }
+  if (unauthenticated) redirect('/login');
+
   // App Router history can restore this page after the browser's session changes.
   return (
     <AuthPanel title="Аккаунт">
