@@ -34,20 +34,22 @@ test('refreshes once per session change when notifications interleave across tra
   unsubscribe();
 });
 
-test('notifies other tabs before reading a successful session-change response body', async () => {
+test('notifies other tabs and skips an unused successful login response body', async () => {
   const setItem = vi.fn();
+  const json = vi.fn(async () => {
+    throw new Error('connection closed while reading response body');
+  });
   vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: { setItem } }));
   vi.stubGlobal('BroadcastChannel', undefined);
   vi.stubGlobal('fetch', async () => ({
     ok: true,
     status: 200,
-    json: async () => {
-      throw new Error('connection closed while reading response body');
-    },
+    json,
   }));
 
   await expect(
     postAuth('login', { email: 'account-b@example.test', password: 'secret' }),
-  ).rejects.toThrow('connection closed while reading response body');
+  ).resolves.toBeUndefined();
   expect(setItem).toHaveBeenCalledWith('job-scout-session', expect.any(String));
+  expect(json).not.toHaveBeenCalled();
 });

@@ -97,17 +97,15 @@ export async function postAuth(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(data),
   });
-  if (
-    response.ok &&
-    (action === 'login' || action === 'logout' || action === 'password-reset/confirm')
-  ) {
-    notifyAuthSessionChange();
-  }
-  const result: unknown = response.status === 204 ? undefined : await response.json();
   if (!response.ok) {
+    const result: unknown = response.status === 204 ? undefined : await response.json();
     throw new AuthRequestError(response.status, readString(result, 'message') ?? '');
   }
-  return result;
+  if (action === 'login' || action === 'logout' || action === 'password-reset/confirm') {
+    notifyAuthSessionChange();
+  }
+  if (action === 'login' || response.status === 204) return;
+  return response.json();
 }
 
 export function readString(value: unknown, key: 'message' | 'token'): string | undefined {
