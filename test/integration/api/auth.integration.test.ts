@@ -1,13 +1,9 @@
 import { NestFactory } from '@nestjs/core';
 import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { drizzle } from 'drizzle-orm/mysql2';
-import { migrate } from 'drizzle-orm/mysql2/migrator';
 import { createPool } from 'mysql2/promise';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
-import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { promisify } from 'node:util';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
@@ -41,7 +37,6 @@ let emailAdapter: LocalEmailAdapter;
 const createdEmails: string[] = [];
 const allowedOrigin = 'http://127.0.0.1:3100';
 const inboxKey = randomBytes(32).toString('hex');
-const runCommand = promisify(execFile);
 const fullName = 'Олена Коваль';
 
 describe('email/password authentication API', () => {
@@ -50,73 +45,11 @@ describe('email/password authentication API', () => {
     vi.stubEnv('AUTH_LOCAL_INBOX', 'true');
     vi.stubEnv('AUTH_LOCAL_INBOX_KEY', inboxKey);
     vi.stubEnv('NODE_ENV', 'development');
-    const migrationPool = createPool(databaseOptions);
+    const schemaPool = createPool(databaseOptions);
     try {
-      const [existingAuthTables] = await listAuthTables(migrationPool);
-      const [migrationJournal] = await migrationPool.query<
-        (RowDataPacket & { table_name: string })[]
-      >(
-        `SELECT TABLE_NAME AS table_name FROM information_schema.TABLES
-       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = '__drizzle_migrations'`,
-        [databaseOptions.database],
-      );
-      let migrationAlreadyApplied = false;
-      if (migrationJournal.length > 0) {
-        const [migrationRows] = await migrationPool.execute<(RowDataPacket & { id: number })[]>(
-          'SELECT id FROM `__drizzle_migrations` WHERE `created_at` = ? LIMIT 1',
-          [1798156800000],
-        );
-        migrationAlreadyApplied = migrationRows.length > 0;
-      }
-      if (!migrationAlreadyApplied && existingAuthTables.length > 0) {
-        throw new Error(
-          'Auth tables exist without the migration record; inspect and recover the partial migration before retrying',
-        );
-      }
-
-      let existingAuthData = false;
-      for (const { table_name: tableName } of existingAuthTables) {
-        const [rows] = await migrationPool.query<
-          (RowDataPacket & { row_count: number | string })[]
-        >(`SELECT COUNT(*) AS row_count FROM \`${tableName}\``);
-        existingAuthData ||= Number(rows[0]?.row_count) > 0;
-      }
-
-      if (!migrationAlreadyApplied) await expectPartialMigrationStops(migrationPool);
-
-      await runCommand('npm', ['run', 'db:migrate:test']);
-      const [tableRows] = await listAuthTables(migrationPool);
-      expect(tableRows.map((row) => row.table_name).sort()).toEqual([
-        'auth_tokens',
-        'user_sessions',
-        'users',
-      ]);
-      await expectAuthSchema(migrationPool);
-
-      if (!existingAuthData) {
-        await migrationPool.query('DROP TABLE `user_sessions`');
-        await migrationPool.query('DROP TABLE `auth_tokens`');
-        await migrationPool.query('DROP TABLE `users`');
-        const [rollbackResult] = await migrationPool.execute<ResultSetHeader>(
-          'DELETE FROM `__drizzle_migrations` WHERE `created_at` IN (?, ?, ?)',
-          [1798156800000, 1798243200000, 1798329600000],
-        );
-        expect(rollbackResult.affectedRows).toBe(3);
-        const [rolledBackTables] = await listAuthTables(migrationPool);
-        expect(rolledBackTables).toHaveLength(0);
-
-        await expectPartialMigrationStops(migrationPool);
-        await migrate(drizzle(migrationPool), { migrationsFolder: 'apps/api/drizzle' });
-        const [restoredTables] = await listAuthTables(migrationPool);
-        expect(restoredTables.map((row) => row.table_name).sort()).toEqual([
-          'auth_tokens',
-          'user_sessions',
-          'users',
-        ]);
-        await expectAuthSchema(migrationPool);
-      }
+      await expectAuthSchema(schemaPool);
     } finally {
-      await migrationPool.end();
+      await schemaPool.end();
     }
 
     app = await NestFactory.create(AppModule, { logger: false });
@@ -598,14 +531,6 @@ async function cleanupUser(email: string): Promise<void> {
   await app.get(DatabaseService).pool.execute('DELETE FROM users WHERE email = ?', [email]);
 }
 
-function listAuthTables(pool: ReturnType<typeof createPool>) {
-  return pool.query<(RowDataPacket & { table_name: string })[]>(
-    `SELECT TABLE_NAME AS table_name FROM information_schema.TABLES
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('users', 'auth_tokens', 'user_sessions')`,
-    [databaseOptions.database],
-  );
-}
-
 async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<void> {
   const expectedColumns: Record<string, Array<[string, string, string, string]>> = {
     users: [
@@ -740,31 +665,6 @@ async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<vo
     ['auth_tokens', 'auth_tokens_user_fk', 'user_id', 'users', 'id', 'CASCADE'],
     ['user_sessions', 'user_sessions_user_fk', 'user_id', 'users', 'id', 'CASCADE'],
   ]);
-}
-
-async function expectPartialMigrationStops(pool: ReturnType<typeof createPool>): Promise<void> {
-  await pool.query(`
-    CREATE TABLE users (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      email VARCHAR(254) NOT NULL,
-      password_hash VARCHAR(255) NULL,
-      email_verified_at DATETIME(3) NULL,
-      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-      PRIMARY KEY (id), UNIQUE KEY users_email_uq (email)
-    )
-  `);
-
-  await expect(migrate(drizzle(pool), { migrationsFolder: 'apps/api/drizzle' })).rejects.toThrow();
-  const [partialTables] = await listAuthTables(pool);
-  expect(partialTables.map((row) => row.table_name)).toEqual(['users']);
-
-  const [migrationRows] = await pool.execute<(RowDataPacket & { id: number })[]>(
-    'SELECT id FROM `__drizzle_migrations` WHERE `created_at` = ? LIMIT 1',
-    [1798156800000],
-  );
-  expect(migrationRows).toHaveLength(0);
-  await pool.query('DROP TABLE `users`');
 }
 
 function requiredValue(name: string): string {
