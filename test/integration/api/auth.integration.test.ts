@@ -595,9 +595,7 @@ function cookieValue(response: Response): string | undefined {
 }
 
 async function cleanupUser(email: string): Promise<void> {
-  const pool = createPool(databaseOptions);
-  await pool.execute('DELETE FROM users WHERE email = ?', [email]);
-  await pool.end();
+  await app.get(DatabaseService).pool.execute('DELETE FROM users WHERE email = ?', [email]);
 }
 
 function listAuthTables(pool: ReturnType<typeof createPool>) {
