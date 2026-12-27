@@ -21,3 +21,18 @@ export {
   AuthTokenAndPasswordSchema,
   AuthUserSchema,
 } from './auth';
+
+export {
+  SEARCH_PROFILE_OWNER_HEADER,
+  SEARCH_ROLE_MAX_LENGTH,
+  SEARCH_TERM_MAX_LENGTH,
+  SEARCH_TERM_LIMIT,
+  normalizeSearchText,
+  SearchCriteriaSchema,
+  SearchProfileInputSchema,
+  SearchProfileResponseSchema,
+  SearchProfileSchema,
+  SearchProfileSnapshotSchema,
+  SearchTermListSchema,
+} from './search-profile';
+export type { SearchCriteria, SearchProfile, SearchProfileSnapshot } from './search-profile';

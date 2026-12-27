@@ -1,0 +1,114 @@
+'use client';
+
+import { zodResolver } from '@hookform/resolvers/zod';
+import type { SearchCriteria, SearchProfile } from '@job-scout/shared';
+import { useEffect, useRef, useState } from 'react';
+import { useForm } from 'react-hook-form';
+
+import { buttonClass, inputClass } from '../../../components/ui/form-styles';
+import { ProfileSessionChanged, saveSearchProfile } from '../search-profile-client';
+import {
+  searchProfileFields,
+  SearchProfileFormSchema,
+  searchProfileValues,
+} from '../search-profile-form';
+import type { SearchProfileFormValues } from '../search-profile-form';
+
+export function SearchProfileForm({
+  profile,
+  userId,
+  onSessionChanged,
+  isSessionVerified,
+}: {
+  profile: SearchProfile | null;
+  userId: string;
+  onSessionChanged: () => void;
+  isSessionVerified: boolean;
+}) {
+  const {
+    register,
+    handleSubmit,
+    reset,
+    formState: { errors, isDirty, isSubmitting },
+  } = useForm<SearchProfileFormValues, unknown, SearchCriteria>({
+    resolver: zodResolver(SearchProfileFormSchema),
+    defaultValues: searchProfileValues(profile),
+  });
+  const request = useRef<AbortController | null>(null);
+  const [notice, setNotice] = useState<'saved' | 'failed'>();
+  useEffect(() => {
+    if (isSessionVerified) return () => request.current?.abort();
+  }, [isSessionVerified]);
+
+  async function submit(criteria: SearchCriteria) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setNotice(undefined);
+    try {
+      const saved = await saveSearchProfile(userId, criteria, controller.signal);
+      if (controller.signal.aborted) return;
+      reset(searchProfileValues(saved));
+      setNotice('saved');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ProfileSessionChanged) onSessionChanged();
+      else setNotice('failed');
+    } finally {
+      request.current = null;
+    }
+  }
+
+  // React Hook Form retains the owner's values while fields are outside the DOM.
+  if (!isSessionVerified) return null;
+
+  return (
+    <form
+      noValidate
+      onSubmit={(event) => void handleSubmit(submit)(event)}
+      className="space-y-4"
+      aria-busy={isSubmitting}
+    >
+      <fieldset disabled={isSubmitting} className="min-w-0 space-y-4">
+        <p className="text-sm text-slate-600">Все поля необязательны.</p>
+        {searchProfileFields.map(({ name, label, hint }) => {
+          const id = `search-${name}`;
+          const error = errors[name]?.message;
+          return (
+            <div key={name} className="space-y-1">
+              <label htmlFor={id} className="block text-sm font-medium">
+                {label}
+              </label>
+              <input
+                {...register(name)}
+                id={id}
+                type="text"
+                autoComplete="off"
+                className={inputClass}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? `${id}-hint ${id}-error` : `${id}-hint`}
+              />
+              <p id={`${id}-hint`} className="text-sm text-slate-600">
+                {hint}
+              </p>
+              {error && (
+                <p id={`${id}-error`} role="alert" className="text-sm text-red-800">
+                  {error}
+                </p>
+              )}
+            </div>
+          );
+        })}
+        <button type="submit" className={buttonClass} aria-disabled={isSubmitting}>
+          {isSubmitting ? 'Сохранение…' : 'Сохранить профиль'}
+        </button>
+      </fieldset>
+      {notice === 'saved' && !isDirty && <p role="status">Профиль сохранён.</p>}
+      {notice === 'failed' && (
+        <p role="alert" className="text-sm text-red-800">
+          Не удалось сохранить профиль. Попробуйте ещё раз.
+        </p>
+      )}
+    </form>
+  );
+}

@@ -1,19 +1,32 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useLayoutEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
 import { LogoutButton } from './LogoutButton';
 import { fetchAuthSession, subscribeToAuthSessionChanges } from '../auth-client';
 import { authButtonClass } from '../auth-styles';
 
-type Session = 'checking' | 'unavailable' | { email: string };
+type Session = {
+  status: 'checking' | 'unavailable' | 'verified';
+  user?: { id: string; email: string };
+};
 
-export function AccountSession() {
+export function AccountSession({
+  children,
+}: {
+  children: (userId: string, recheckSession: () => void, isVerified: boolean) => ReactNode;
+}) {
   const router = useRouter();
-  const [session, setSession] = useState<Session>('checking');
+  const [session, setSession] = useState<Session>({ status: 'checking' });
   const [attempt, setAttempt] = useState(0);
+
+  const recheckSession = useCallback(() => {
+    setSession({ status: 'checking' });
+    setAttempt((current) => current + 1);
+  }, []);
 
   useLayoutEffect(() => {
     let request: AbortController | undefined;
@@ -24,32 +37,47 @@ export function AccountSession() {
       try {
         const user = await fetchAuthSession(signal);
         if (signal.aborted) return;
-        if (user) setSession({ email: user.email });
-        else router.replace('/login');
+        if (user) setSession({ status: 'verified', user });
+        else {
+          setSession({ status: 'checking' });
+          router.replace('/login');
+        }
       } catch {
-        if (!signal.aborted) setSession('unavailable');
+        if (!signal.aborted) setSession({ status: 'unavailable' });
       }
     }
 
-    function clearSession() {
+    function hideSession(keepDraft: boolean) {
       request?.abort();
-      // Remove the email before the browser can snapshot this document for Back.
-      flushSync(() => setSession('checking'));
+      // Remove private UI before the browser can snapshot this document for Back.
+      flushSync(() =>
+        setSession((current) => ({
+          status: 'checking',
+          user: keepDraft ? current.user : undefined,
+        })),
+      );
     }
 
     function refreshSession() {
-      clearSession();
+      hideSession(true);
       void checkSession();
     }
 
+    function forgetSession() {
+      hideSession(false);
+    }
+
+    const unsubscribe = subscribeToAuthSessionChanges(() => {
+      forgetSession();
+      void checkSession();
+    });
     function handlePageShow(event: PageTransitionEvent) {
       if (event.persisted) refreshSession();
     }
 
-    const unsubscribe = subscribeToAuthSessionChanges(refreshSession);
     document.addEventListener('visibilitychange', refreshSession);
     window.addEventListener('focus', refreshSession);
-    window.addEventListener('pagehide', clearSession);
+    window.addEventListener('pagehide', forgetSession);
     window.addEventListener('pageshow', handlePageShow);
     void checkSession();
 
@@ -58,36 +86,29 @@ export function AccountSession() {
       unsubscribe();
       document.removeEventListener('visibilitychange', refreshSession);
       window.removeEventListener('focus', refreshSession);
-      window.removeEventListener('pagehide', clearSession);
+      window.removeEventListener('pagehide', forgetSession);
       window.removeEventListener('pageshow', handlePageShow);
     };
   }, [router, attempt]);
 
-  if (session === 'checking') {
-    return <p role="status">Проверяем сессию…</p>;
-  }
-  if (session === 'unavailable') {
-    return (
-      <>
-        <p role="alert">Сейчас проверить сессию не удалось.</p>
-        <button
-          type="button"
-          className={authButtonClass}
-          onClick={() => {
-            setSession('checking');
-            setAttempt((current) => current + 1);
-          }}
-        >
-          Повторить попытку
-        </button>
-      </>
-    );
-  }
-
   return (
     <>
-      <p className="break-all text-slate-700">{session.email}</p>
-      <LogoutButton />
+      {session.status === 'checking' && <p role="status">Проверяем сессию…</p>}
+      {session.status === 'unavailable' && (
+        <>
+          <p role="alert">Сейчас проверить сессию не удалось.</p>
+          <button type="button" className={authButtonClass} onClick={recheckSession}>
+            Повторить попытку
+          </button>
+        </>
+      )}
+      {session.user && session.status === 'verified' && (
+        <>
+          <p className="break-all text-slate-700">{session.user.email}</p>
+          <LogoutButton />
+        </>
+      )}
+      {session.user && children(session.user.id, recheckSession, session.status === 'verified')}
     </>
   );
 }
