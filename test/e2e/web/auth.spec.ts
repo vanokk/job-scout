@@ -1,10 +1,10 @@
 import { expect, test as base } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
-import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { createPool } from 'mysql2/promise';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 const staleEmailKey = 'playwright:stale-email';
+const fullName = 'Олена Коваль';
 
 const test = base.extend<{ authEmails: [string, string] }>({
   authEmails: async ({ browserName }, use) => {
@@ -26,7 +26,7 @@ const test = base.extend<{ authEmails: [string, string] }>({
   },
 });
 
-test('registers, verifies, logs in, logs out and revokes sessions on password reset', async ({
+test('registers and opens the account, then logs out and revokes sessions on password reset', async ({
   page,
   context,
   browser,
@@ -43,37 +43,54 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
   await page.goto('/account');
   await expect(page).toHaveURL(/\/login$/);
   await page.getByRole('link', { name: 'Создать аккаунт' }).click();
-  await page.getByRole('button', { name: 'Зарегистрироваться' }).click();
+  await expect(page.getByRole('link', { name: 'Подтвердить email' })).toHaveCount(0);
+  await expect(page.getByText('Локальная тестовая почта')).toHaveCount(0);
+  const oldPage = await context.request.get('/verify-email');
+  expect(oldPage.status()).toBe(404);
+  const oldVerification = await context.request.post('/api/auth/verify-email', {
+    headers: { origin: new URL(page.url()).origin },
+    data: {},
+  });
+  expect(oldVerification.status()).toBe(404);
+
+  const submit = page.getByRole('button', { name: 'Зарегистрироваться' });
+  const nameField = page.getByRole('textbox', { name: 'Полное имя' });
   const emailField = page.getByRole('textbox', { name: 'Email', exact: true });
-  await expect(emailField).toBeFocused();
-  await expect(emailField).toHaveAttribute('aria-invalid', 'true');
-  await expect(emailField).toHaveAccessibleDescription('Введите корректный email.');
+  const passwordField = page.getByLabel('Пароль', { exact: true });
+  const confirmField = page.getByLabel('Подтверждение пароля', { exact: true });
+  const isRegistration = (url: string) => new URL(url).pathname === '/api/auth/register';
+  let registrationRequests = 0;
+  page.on('request', (request) => {
+    if (isRegistration(request.url())) registrationRequests++;
+  });
+
+  await submit.click();
+  await expect(nameField).toBeFocused();
+  await expect(nameField).toHaveAttribute('aria-invalid', 'true');
+  await nameField.fill(fullName);
   await emailField.fill(email);
-  await page.getByLabel('Пароль', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Зарегистрироваться' }).click();
-  await expect(page.getByRole('status')).toContainText('отправлено письмо');
+  await passwordField.fill(password);
+  await confirmField.fill(`${password} `);
+  await submit.click();
+  await expect(confirmField).toBeFocused();
+  await expect(confirmField).toHaveAttribute('aria-invalid', 'true');
+  await expect(confirmField).toHaveAccessibleDescription('Пароли не совпадают.');
+  expect(registrationRequests).toBe(0);
   await expectNoHorizontalOverflow(page);
 
   await page.setViewportSize({ width: 768, height: 900 });
-  await page.getByRole('link', { name: 'Подтвердить email' }).click();
-  const inboxWithoutKey = await context.request.post('/api/auth/local-email', {
-    headers: { origin: new URL(page.url()).origin },
-    data: { email, kind: 'verification' },
-  });
-  expect(inboxWithoutKey.status()).toBe(404);
-  expect(await inboxWithoutKey.json()).not.toHaveProperty('token');
-  await useLocalEmail(page, email);
-  await page.getByLabel('Пароль', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Подтвердить email' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Email подтверждён' })).toBeVisible();
   await expectNoHorizontalOverflow(page);
-
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('link', { name: 'Войти', exact: true }).click();
-  await login(page, email, password);
-  await expect(page).toHaveURL(/\/account$/);
-  await expect(page.getByText(email, { exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
+  await confirmField.fill(password);
+  const registered = page.waitForResponse((response) => isRegistration(response.url()));
+  await submit.click();
+  const registration = await registered;
+  expect(registration.status()).toBe(201);
+  expect(registration.request().postDataJSON()).toEqual({ fullName, email, password });
+  expect(registrationRequests).toBe(1);
+  await expect(page).toHaveURL('/account');
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
   const session = (await context.cookies()).find(({ name }) => name === 'job_scout_session');
   if (!session) throw new Error('Session cookie missing');
   expect(session.httpOnly).toBe(true);
@@ -101,9 +118,26 @@ test('registers, verifies, logs in, logs out and revokes sessions on password re
     await expect(page).toHaveURL(/\/login$/);
     expect((await context.cookies()).some(({ name }) => name === 'job_scout_session')).toBe(false);
     expect((await context.request.get('/api/auth/session')).status()).toBe(401);
+    await expect(page.getByRole('link', { name: 'Подтвердить email' })).toHaveCount(0);
+    await page.goto('/register');
+    await nameField.fill(fullName);
+    await emailField.fill(email);
+    await passwordField.fill(password);
+    await confirmField.fill(password);
+    await submit.click();
+    await expect(
+      page
+        .getByRole('alert')
+        .filter({ hasText: /^Этот email уже занят\. Укажите другой адрес\.$/ }),
+    ).toBeVisible();
+    await expect(page).toHaveURL('/register');
+    expect((await context.request.get('/api/auth/session')).status()).toBe(401);
     await replayPage.reload();
     await expect(replayPage).toHaveURL(/\/login$/);
 
+    await page.getByRole('link', { name: 'Войти', exact: true }).click();
+    await expect(page).toHaveURL('/login');
+    await expect(page.getByRole('heading', { name: 'Вход', exact: true })).toBeVisible();
     await login(page, email, password);
     await expect(page).toHaveURL(/\/account$/);
     await login(replayPage, email, password);
@@ -154,8 +188,8 @@ for (const switchAccount of [false, true]) {
   }) => {
     if (!baseURL) throw new Error('Playwright baseURL was not configured');
     const password = 'history-password-123';
-    await createVerifiedAccount(context, baseURL, email, password);
-    if (switchAccount) await createVerifiedAccount(context, baseURL, otherEmail, password);
+    await createAccount(context, baseURL, email, password);
+    if (switchAccount) await createAccount(context, baseURL, otherEmail, password);
     await observeEmailInsertions(page, email);
     await page.goto('/login');
     await login(page, email, password);
@@ -226,8 +260,8 @@ for (const transport of [
       });
     }
     const password = 'active-account-password-123';
-    await createVerifiedAccount(context, baseURL, email, password);
-    await createVerifiedAccount(context, baseURL, otherEmail, password);
+    await createAccount(context, baseURL, email, password);
+    await createAccount(context, baseURL, otherEmail, password);
     await observeEmailInsertions(page, email);
     await page.goto('/login');
     await login(page, email, password);
@@ -348,32 +382,17 @@ async function expectNoStaleEmail(page: Page, email: string) {
   expect(await page.evaluate((key) => sessionStorage.getItem(key), staleEmailKey)).toBe('armed');
 }
 
-async function createVerifiedAccount(
+async function createAccount(
   context: BrowserContext,
   origin: string,
   email: string,
   password: string,
 ) {
-  const headers = { origin };
   const registration = await context.request.post('/api/auth/register', {
-    headers,
-    data: { email, password },
+    headers: { origin },
+    data: { fullName, email, password },
   });
-  expect(registration.status()).toBe(202);
-  const inbox = await context.request.post(
-    process.env.PLAYWRIGHT_LOCAL_INBOX_URL ?? '/api/auth/local-email',
-    {
-      headers: { ...headers, [LOCAL_INBOX_KEY_HEADER]: localInboxKey() },
-      data: { email, kind: 'verification' },
-    },
-  );
-  expect(inbox.status()).toBe(200);
-  const { token } = await inbox.json();
-  const verification = await context.request.post('/api/auth/verify-email', {
-    headers,
-    data: { token, password },
-  });
-  expect(verification.status()).toBe(200);
+  expect(registration.status()).toBe(201);
 }
 
 function localInboxKey() {

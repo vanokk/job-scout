@@ -11,7 +11,11 @@ import { promisify } from 'node:util';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
-import { LocalEmailAdapter } from '../../../apps/api/src/auth/local-email.adapter';
+import { hashOpaqueToken, hashPassword } from '../../../apps/api/src/auth/auth-crypto';
+import {
+  LocalEmailAdapter,
+  PASSWORD_RESET_SUBJECT,
+} from '../../../apps/api/src/auth/local-email.adapter';
 import { AppModule } from '../../../apps/api/src/app.module';
 import { DatabaseService } from '../../../apps/api/src/database/database.service';
 
@@ -38,6 +42,7 @@ const createdEmails: string[] = [];
 const allowedOrigin = 'http://127.0.0.1:3100';
 const inboxKey = randomBytes(32).toString('hex');
 const runCommand = promisify(execFile);
+const fullName = 'Олена Коваль';
 
 describe('email/password authentication API', () => {
   beforeAll(async () => {
@@ -93,10 +98,10 @@ describe('email/password authentication API', () => {
         await migrationPool.query('DROP TABLE `auth_tokens`');
         await migrationPool.query('DROP TABLE `users`');
         const [rollbackResult] = await migrationPool.execute<ResultSetHeader>(
-          'DELETE FROM `__drizzle_migrations` WHERE `created_at` = ?',
-          [1798156800000],
+          'DELETE FROM `__drizzle_migrations` WHERE `created_at` IN (?, ?, ?)',
+          [1798156800000, 1798243200000, 1798329600000],
         );
-        expect(rollbackResult.affectedRows).toBe(1);
+        expect(rollbackResult.affectedRows).toBe(3);
         const [rolledBackTables] = await listAuthTables(migrationPool);
         expect(rolledBackTables).toHaveLength(0);
 
@@ -139,7 +144,6 @@ describe('email/password authentication API', () => {
       '/auth/password-reset/request',
       '/auth/register',
       '/auth/session',
-      '/auth/verify-email',
       '/health',
     ]);
     expect(openApi.components?.securitySchemes).toHaveProperty('session');
@@ -151,75 +155,56 @@ describe('email/password authentication API', () => {
     vi.unstubAllEnvs();
   });
 
-  test('registers, verifies once, logs in, logs out, resets with one-use tokens and revokes sessions', async () => {
+  test('registers with a session, logs out, resets with one-use tokens and revokes sessions', async () => {
     const email = `auth-${randomBytes(8).toString('hex')}@example.test`;
     createdEmails.push(email);
     const initialPassword = 'initial-password-123';
     const newPassword = 'updated-password-456';
-    const stalePassword = 'stale-pending-password';
 
-    expect(
-      (await request('POST', '/auth/register', { email, password: stalePassword })).status,
-    ).toBe(202);
-    const staleToken = emailAdapter.takeLatest(email, 'Подтверждение email JobScout')?.token;
-    expect(Boolean(staleToken)).toBe(true);
-    const registerResponse = await request('POST', '/auth/register', {
-      email: ` ${email.toUpperCase()} `,
-      password: initialPassword,
+    const send = vi.spyOn(emailAdapter, 'send');
+    const registration = await registerAccount(
+      ` ${email.toUpperCase()} `,
+      initialPassword,
+      ` ${fullName} `,
+    );
+    expect(registration.status).toBe(201);
+    expect(send).not.toHaveBeenCalled();
+    send.mockRestore();
+    const { user } = await registration.json();
+    expect(user).toEqual({ email, id: expect.any(String) });
+    const [users] = await app.get(DatabaseService).pool.execute<RowDataPacket[]>(
+      `SELECT full_name, email_verified_at,
+              (SELECT COUNT(*) FROM auth_tokens WHERE user_id = users.id) AS token_count
+       FROM users WHERE id = ?`,
+      [user.id],
+    );
+    // The base API uses this timestamp for login and to reject credential replacement.
+    expect(users[0]).toMatchObject({
+      full_name: fullName,
+      email_verified_at: expect.any(Date),
+      token_count: '0',
     });
-    expect(registerResponse.status).toBe(202);
+    const replacementPassword = 'replacement-password-789';
+    const duplicate = await registerAccount(email, replacementPassword);
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({ message: 'email_unavailable' });
+    expect(duplicate.headers.has('set-cookie')).toBe(false);
     expect(
-      (
-        await request('POST', '/auth/login', {
-          email,
-          password: initialPassword,
-        })
-      ).status,
+      (await request('POST', '/auth/login', { email, password: replacementPassword })).status,
     ).toBe(401);
-    const verification = await localToken(email, 'verification');
-
     expect(
-      (await request('POST', '/auth/verify-email', { token: staleToken, password: stalePassword }))
-        .status,
-    ).toBe(400);
-    expect(
-      (
-        await request('POST', '/auth/verify-email', {
-          token: verification,
-          password: stalePassword,
-        })
-      ).status,
-    ).toBe(400);
-    const verifyResponse = await request('POST', '/auth/verify-email', {
-      token: verification,
-      password: initialPassword,
-    });
-    expect(verifyResponse.status).toBe(200);
-    expect(
-      (
-        await request('POST', '/auth/verify-email', {
-          token: verification,
-          password: initialPassword,
-        })
-      ).status,
-    ).toBe(400);
-
-    expect(
-      (await request('POST', '/auth/login', { email, password: 'wrong-password-123' })).status,
-    ).toBe(401);
-    const loginResponse = await request('POST', '/auth/login', {
-      email,
-      password: initialPassword,
-    });
-    expect(loginResponse.status).toBe(200);
-    expect(loginResponse.headers.get('set-cookie')).toMatch(/HttpOnly/i);
-    expect(loginResponse.headers.get('set-cookie')).toMatch(/SameSite=Lax/i);
-    expect(loginResponse.headers.get('set-cookie')).toMatch(/Path=\//i);
-    expect(loginResponse.headers.get('set-cookie')).not.toMatch(/;\s*(Domain|Secure)([=;]|$)/i);
-    expect(loginResponse.headers.get('cache-control')).toBe('no-store');
-    const firstCookie = cookieValue(loginResponse);
+      (await request('POST', '/auth/login', { email, password: initialPassword })).status,
+    ).toBe(200);
+    expect(registration.headers.get('set-cookie')).toMatch(/HttpOnly/i);
+    expect(registration.headers.get('set-cookie')).toMatch(/SameSite=Lax/i);
+    expect(registration.headers.get('set-cookie')).toMatch(/Path=\//i);
+    expect(registration.headers.get('set-cookie')).not.toMatch(/;\s*(Domain|Secure)([=;]|$)/i);
+    expect(registration.headers.get('cache-control')).toBe('no-store');
+    const firstCookie = cookieValue(registration);
     expect(firstCookie).toBeTruthy();
-    expect((await request('GET', '/auth/session', undefined, firstCookie)).status).toBe(200);
+    const initialSession = await request('GET', '/auth/session', undefined, firstCookie);
+    expect(initialSession.status).toBe(200);
+    expect(await initialSession.json()).toEqual(user);
 
     const secureOrigin = 'https://jobscout.example.test';
     let secondCookie: string | undefined;
@@ -253,11 +238,13 @@ describe('email/password authentication API', () => {
     expect(thirdCookie).toBeTruthy();
     const otherEmail = `other-${email}`;
     createdEmails.push(otherEmail);
-    const otherCookie = await createSecondAccount(otherEmail, initialPassword);
+    const otherRegistration = await registerAccount(otherEmail, initialPassword);
+    expect(otherRegistration.status).toBe(201);
+    const otherCookie = cookieValue(otherRegistration);
     expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
     expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
-    const resetTokenA = await localToken(email, 'reset');
-    const resetTokenB = emailAdapter.takeLatest(email, 'Сброс пароля JobScout')?.token;
+    const resetTokenA = await localResetToken(email);
+    const resetTokenB = emailAdapter.takeLatest(email, PASSWORD_RESET_SUBJECT)?.token;
     expect(resetTokenA).toBeTruthy();
     expect(resetTokenB).toBeTruthy();
 
@@ -291,7 +278,7 @@ describe('email/password authentication API', () => {
     expect(await knownAccountResponse.json()).toEqual(await unknownAccountResponse.json());
   });
 
-  test('registers distinct emails concurrently and sends a usable code to each address', async () => {
+  test('registers distinct emails concurrently with independent sessions', async () => {
     const prefix = randomBytes(8).toString('hex');
     const emails = Array.from(
       { length: 5 },
@@ -300,20 +287,146 @@ describe('email/password authentication API', () => {
     createdEmails.push(...emails);
     const password = 'parallel-password-123';
 
-    const replies = await Promise.all(
-      emails.map((email) => request('POST', '/auth/register', { email, password })),
-    );
-    expect(replies.map((reply) => reply.status)).toEqual(emails.map(() => 202));
-    for (const email of emails) {
-      const token = await localToken(email, 'verification');
-      expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
-      expect((await requestLocalEmail(email, 'verification', inboxKey)).status).toBe(404);
+    const replies = await Promise.all(emails.map((email) => registerAccount(email, password)));
+    for (const [index, response] of replies.entries()) {
+      expect(response.status).toBe(201);
+      const session = await request('GET', '/auth/session', undefined, cookieValue(response));
+      expect(session.status).toBe(200);
+      expect(await session.json()).toMatchObject({ email: emails[index] });
     }
   });
 
+  test('rejects invalid names and a confirmation field before creating an account', async () => {
+    const email = `invalid-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const credentials = { email, password: 'registration-password-123' };
+    for (const data of [
+      credentials,
+      { ...credentials, fullName: '  ' },
+      { ...credentials, fullName: 'а'.repeat(121) },
+      { ...credentials, fullName, confirmPassword: credentials.password },
+    ]) {
+      const response = await request('POST', '/auth/register', data);
+      expect(response.status).toBe(400);
+      expect(response.headers.has('set-cookie')).toBe(false);
+    }
+    const [rows] = await app
+      .get(DatabaseService)
+      .pool.execute<RowDataPacket[]>('SELECT id FROM users WHERE email = ?', [email]);
+    expect(rows).toHaveLength(0);
+  });
+
+  test('allows one concurrent registration for an email and preserves the winning credentials', async () => {
+    const email = `duplicate-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const passwords = ['candidate-password-123', 'candidate-password-456'];
+    const replies = await Promise.all(
+      passwords.map((password) => registerAccount(email, password)),
+    );
+    expect(replies.map((response) => response.status).sort()).toEqual([201, 409]);
+
+    for (const [index, response] of replies.entries()) {
+      const created = response.status === 201;
+      expect(response.headers.has('set-cookie')).toBe(created);
+      if (!created) expect(await response.json()).toMatchObject({ message: 'email_unavailable' });
+      const login = await request('POST', '/auth/login', { email, password: passwords[index] });
+      expect(login.status).toBe(created ? 200 : 401);
+    }
+  });
+
+  test('preserves a legacy pending account and rejects its old verification token', async () => {
+    const email = `legacy-pending-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const password = 'legacy-pending-password';
+    const passwordHash = await hashPassword(password);
+    const pool = app.get(DatabaseService).pool;
+    const [user] = await pool.execute<ResultSetHeader>(
+      'INSERT INTO users (email, password_hash) VALUES (?, ?)',
+      [email, passwordHash],
+    );
+    const legacyToken = randomBytes(32).toString('base64url');
+    await pool.execute(
+      `INSERT INTO auth_tokens (user_id, type, token_hash, expires_at)
+       VALUES (?, 'email_verification', ?, UTC_TIMESTAMP(3) + INTERVAL 1 HOUR)`,
+      [user.insertId, hashOpaqueToken(legacyToken)],
+    );
+
+    const duplicate = await registerAccount(email, 'replacement-password');
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({ message: 'email_unavailable' });
+    expect(duplicate.headers.has('set-cookie')).toBe(false);
+    expect((await request('POST', '/auth/login', { email, password })).status).toBe(401);
+    expect(
+      (await request('POST', '/auth/verify-email', { token: legacyToken, password })).status,
+    ).toBe(404);
+    expect(
+      (await request('POST', '/auth/password-reset/confirm', { token: legacyToken, password }))
+        .status,
+    ).toBe(400);
+    expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
+    expect((await requestLocalEmail(email, inboxKey)).status).toBe(404);
+    expect(
+      (
+        await request(
+          'POST',
+          '/auth/local-email',
+          { email, kind: 'verification' },
+          undefined,
+          allowedOrigin,
+          { [LOCAL_INBOX_KEY_HEADER]: inboxKey },
+        )
+      ).status,
+    ).toBe(400);
+
+    const [users] = await pool.execute<RowDataPacket[]>(
+      `SELECT full_name, password_hash, email_verified_at,
+              (SELECT COUNT(*) FROM user_sessions WHERE user_id = users.id) AS session_count,
+              (SELECT COUNT(*) FROM auth_tokens WHERE user_id = users.id) AS token_count
+       FROM users WHERE id = ?`,
+      [user.insertId],
+    );
+    expect(users[0]).toMatchObject({
+      full_name: null,
+      password_hash: passwordHash,
+      email_verified_at: null,
+      session_count: '0',
+      token_count: '1',
+    });
+  });
+
+  test('keeps login and password reset available for a legacy verified account', async () => {
+    const email = `legacy-verified-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const password = 'legacy-verified-password';
+    await app
+      .get(DatabaseService)
+      .pool.execute(
+        'INSERT INTO users (email, password_hash, email_verified_at) VALUES (?, ?, UTC_TIMESTAMP(3))',
+        [email, await hashPassword(password)],
+      );
+    const duplicate = await registerAccount(email, 'replacement-password');
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({ message: 'email_unavailable' });
+
+    const login = await request('POST', '/auth/login', { email, password });
+    expect(login.status).toBe(200);
+    expect((await request('GET', '/auth/session', undefined, cookieValue(login))).status).toBe(200);
+    expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
+    const token = await localResetToken(email);
+    const newPassword = 'updated-legacy-password';
+    expect(
+      (await request('POST', '/auth/password-reset/confirm', { token, password: newPassword }))
+        .status,
+    ).toBe(200);
+    expect((await request('GET', '/auth/session', undefined, cookieValue(login))).status).toBe(401);
+    expect((await request('POST', '/auth/login', { email, password: newPassword })).status).toBe(
+      200,
+    );
+  });
+
   test.each([
-    { code: 'ER_LOCK_DEADLOCK', failures: 1, attempts: 2, status: 202 },
-    { code: 'ER_LOCK_WAIT_TIMEOUT', failures: 1, attempts: 2, status: 202 },
+    { code: 'ER_LOCK_DEADLOCK', failures: 1, attempts: 2, status: 201 },
+    { code: 'ER_LOCK_WAIT_TIMEOUT', failures: 1, attempts: 2, status: 201 },
     { code: 'ER_LOCK_DEADLOCK', failures: 3, attempts: 3, status: 500 },
     { code: 'PROTOCOL_CONNECTION_LOST', failures: 1, attempts: 1, status: 500 },
   ])('handles $code after $failures failed registration commits', async (scenario) => {
@@ -325,7 +438,7 @@ describe('email/password authentication API', () => {
     const checkout = vi.spyOn(pool, 'getConnection').mockImplementation(async () => {
       const connection = await getConnection();
       if (checkout.mock.calls.length <= scenario.failures) {
-        // The real transaction has already inserted its user and token when this fails.
+        // The real transaction has already inserted its user and session when this fails.
         vi.spyOn(connection, 'commit').mockRejectedValueOnce(
           Object.assign(new Error('Simulated registration commit failure'), {
             code: scenario.code,
@@ -336,18 +449,22 @@ describe('email/password authentication API', () => {
     });
     const send = vi.spyOn(emailAdapter, 'send');
     try {
-      const response = await request('POST', '/auth/register', { email, password });
+      const response = await registerAccount(email, password);
       expect(response.status).toBe(scenario.status);
       expect(checkout).toHaveBeenCalledTimes(scenario.attempts);
-      expect(send).toHaveBeenCalledTimes(scenario.status === 202 ? 1 : 0);
+      expect(send).not.toHaveBeenCalled();
+      expect(response.headers.has('set-cookie')).toBe(scenario.status === 201);
     } finally {
       checkout.mockRestore();
       send.mockRestore();
     }
 
-    if (scenario.status === 202) {
-      const token = await localToken(email, 'verification');
-      expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
+    if (scenario.status === 201) {
+      const [rows] = await pool.execute<RowDataPacket[]>(
+        'SELECT COUNT(*) AS session_count FROM user_sessions JOIN users ON users.id = user_id WHERE email = ?',
+        [email],
+      );
+      expect(rows[0]?.session_count).toBe('1');
     } else {
       const [rows] = await pool.execute<RowDataPacket[]>('SELECT id FROM users WHERE email = ?', [
         email,
@@ -388,10 +505,11 @@ describe('email/password authentication API', () => {
     const email = `inbox-${randomBytes(8).toString('hex')}@example.test`;
     createdEmails.push(email);
     const password = 'inbox-password-123';
-    expect((await request('POST', '/auth/register', { email, password })).status).toBe(202);
+    expect((await registerAccount(email, password)).status).toBe(201);
+    expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
 
     async function expectInboxDenied(key?: string) {
-      const response = await requestLocalEmail(email, 'verification', key);
+      const response = await requestLocalEmail(email, key);
       expect(response.status).toBe(404);
       expect(await response.json()).not.toHaveProperty('token');
     }
@@ -413,19 +531,25 @@ describe('email/password authentication API', () => {
       vi.stubEnv('NODE_ENV', 'development');
     }
 
-    const token = await localToken(email, 'verification');
-    expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
+    await localResetToken(email);
     await expectInboxDenied(inboxKey);
   });
 });
 
-function requestLocalEmail(email: string, kind: 'verification' | 'reset', key?: string) {
+function requestLocalEmail(email: string, key?: string) {
   const headers = key === undefined ? undefined : { [LOCAL_INBOX_KEY_HEADER]: key };
-  return request('POST', '/auth/local-email', { email, kind }, undefined, allowedOrigin, headers);
+  return request(
+    'POST',
+    '/auth/local-email',
+    { email, kind: 'reset' },
+    undefined,
+    allowedOrigin,
+    headers,
+  );
 }
 
-async function localToken(email: string, kind: 'verification' | 'reset'): Promise<string> {
-  const response = await requestLocalEmail(email, kind, inboxKey);
+async function localResetToken(email: string): Promise<string> {
+  const response = await requestLocalEmail(email, inboxKey);
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('no-store');
   const body: unknown = await response.json();
@@ -440,13 +564,8 @@ async function localToken(email: string, kind: 'verification' | 'reset'): Promis
   return body.token;
 }
 
-async function createSecondAccount(email: string, password: string): Promise<string | undefined> {
-  expect((await request('POST', '/auth/register', { email, password })).status).toBe(202);
-  const token = await localToken(email, 'verification');
-  expect((await request('POST', '/auth/verify-email', { token, password })).status).toBe(200);
-  const response = await request('POST', '/auth/login', { email, password });
-  expect(response.status).toBe(200);
-  return cookieValue(response);
+function registerAccount(email: string, password: string, name = fullName) {
+  return request('POST', '/auth/register', { email, password, fullName: name });
 }
 
 async function request(
@@ -498,6 +617,7 @@ async function expectAuthSchema(pool: ReturnType<typeof createPool>): Promise<vo
       ['email_verified_at', 'datetime(3)', 'YES', ''],
       ['created_at', 'datetime(3)', 'NO', ''],
       ['updated_at', 'datetime(3)', 'NO', 'on update current_timestamp(3)'],
+      ['full_name', 'varchar(120)', 'YES', ''],
     ],
     auth_tokens: [
       ['id', 'bigint(20) unsigned', 'NO', 'auto_increment'],

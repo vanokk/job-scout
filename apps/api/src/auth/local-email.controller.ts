@@ -6,23 +6,26 @@ import {
   HttpCode,
   NotFoundException,
   Post,
+  UseFilters,
   UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { AuthEmailSchema, LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
 import { z } from 'zod';
 
+import { AuthExceptionFilter } from './auth-exception.filter';
 import { isLoopbackHttpOrigin, matchesLocalInboxKey } from './auth-request-policy';
 import { AuthRequestGuard } from './auth-request.guard';
-import { LocalEmailAdapter, LOCAL_EMAIL_SUBJECTS } from './local-email.adapter';
+import { LocalEmailAdapter, PASSWORD_RESET_SUBJECT } from './local-email.adapter';
 
 const InboxRequestSchema = z.strictObject({
   email: AuthEmailSchema,
-  kind: z.enum(['verification', 'reset']),
+  kind: z.literal('reset'),
 });
 
 @ApiExcludeController()
 @Controller('auth/local-email')
+@UseFilters(AuthExceptionFilter)
 @UseGuards(AuthRequestGuard)
 export class LocalEmailController {
   constructor(private readonly email: LocalEmailAdapter) {}
@@ -45,8 +48,8 @@ export class LocalEmailController {
     const result = InboxRequestSchema.safeParse(input);
     if (!result.success) throw new BadRequestException('Invalid request body');
 
-    const { email, kind } = result.data;
-    const message = this.email.takeLatest(email.toLowerCase(), LOCAL_EMAIL_SUBJECTS[kind]);
+    const { email } = result.data;
+    const message = this.email.takeLatest(email.toLowerCase(), PASSWORD_RESET_SUBJECT);
     if (!message) throw new NotFoundException();
     return { token: message.token };
   }

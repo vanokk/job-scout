@@ -11,3 +11,14 @@ test('validates email, code and password before submitting an auth form', () => 
   expect(validateAuthField('password', '1234567')).toBeTruthy();
   expect(validateAuthField('password', 'x'.repeat(129))).toBeTruthy();
 });
+
+test('validates trimmed full names and compares passwords without trimming', () => {
+  expect(validateAuthField('fullName', ' Олена Коваль ')).toBeUndefined();
+  expect(validateAuthField('fullName', '  ')).toBeTruthy();
+  expect(validateAuthField('fullName', 'а'.repeat(120))).toBeUndefined();
+  expect(validateAuthField('fullName', 'а'.repeat(121))).toBeTruthy();
+  expect(validateAuthField('confirmPassword', 'password ', 'password ')).toBeUndefined();
+  expect(validateAuthField('confirmPassword', 'password', 'password ')).toBe(
+    'Пароли не совпадают.',
+  );
+});

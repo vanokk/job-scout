@@ -17,9 +17,6 @@ const apiEnv = {
 };
 const webEnv = { PORT: webPort, API_BASE_URL: apiURL };
 
-// For next start, seed accounts through the test API without exposing the inbox in Next.js.
-if (production) process.env.PLAYWRIGHT_LOCAL_INBOX_URL = `${apiURL}/auth/local-email`;
-
 export default defineConfig({
   testDir: './test/e2e',
   // The local test DB user is limited to six concurrent connections.

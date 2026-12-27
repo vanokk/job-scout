@@ -8,6 +8,20 @@
       "when": 1798156800000,
       "tag": "0000_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798243200000,
+      "tag": "0001_registration",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798329600000,
+      "tag": "0002_registration_compatibility",
+      "breakpoints": true
     }
   ]
 }

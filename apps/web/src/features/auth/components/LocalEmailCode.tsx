@@ -9,13 +9,7 @@ import { validateAuthField } from '../auth-forms';
 import { authButtonClass, authInputClass } from '../auth-styles';
 import { useAuthFormReady } from '../useAuthFormReady';
 
-export function LocalEmailCode({
-  kind,
-  onCode,
-}: {
-  kind: 'verification' | 'reset';
-  onCode: (code: string) => void;
-}) {
+export function LocalEmailCode({ onCode }: { onCode: (code: string) => void }) {
   const id = useId();
   const ready = useAuthFormReady();
   const [email, setEmail] = useState('');
@@ -48,7 +42,7 @@ export function LocalEmailCode({
     try {
       const result = await postAuth(
         'local-email',
-        { email: email.trim(), kind },
+        { email: email.trim(), kind: 'reset' },
         { [LOCAL_INBOX_KEY_HEADER]: key },
       );
       const code = readString(result, 'token');
