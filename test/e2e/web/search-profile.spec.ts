@@ -4,6 +4,7 @@ import type { BrowserContext } from '@playwright/test';
 import { test } from './account-fixtures';
 
 const profileRoute = '/api/search-profile';
+const sessionRoute = '/api/auth/session';
 const password = 'search-profile-e2e-password';
 
 test('loads, validates and saves the profile using the keyboard and retries a failed save', async ({
@@ -42,9 +43,7 @@ test('loads, validates and saves the profile using the keyboard and retries a fa
   await exclusions.fill('Part time');
 
   // Wait for the session recheck rather than reading the field before it remounts.
-  const rechecked = page.waitForResponse((response) =>
-    response.url().endsWith('/api/auth/session'),
-  );
+  const rechecked = page.waitForResponse((response) => response.url().endsWith(sessionRoute));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await rechecked;
   await expect(technologies).toHaveValue('.NET, C++, .net');
@@ -59,6 +58,19 @@ test('loads, validates and saves the profile using the keyboard and retries a fa
   );
   await expect(exclusions).toHaveValue('Part time');
   await page.unroute(profileRoute);
+
+  await page.route(sessionRoute, async (route) => route.fulfill({ status: 503 }));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Сейчас проверить сессию не удалось.' }),
+  ).toBeVisible();
+  await expect(role).toHaveCount(0);
+  await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+  await page.unroute(sessionRoute);
+  await page.getByRole('button', { name: 'Повторить попытку' }).click();
+  await expect(role).toHaveValue(' Backend   Developer ');
+  await expect(technologies).toHaveValue('.NET, C++, .net');
+  await expect(exclusions).toHaveValue('Part time');
   await submit.click();
   await expect(page.getByRole('status')).toHaveText('Профиль сохранён.');
 

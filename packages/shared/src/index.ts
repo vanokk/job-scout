@@ -29,7 +29,6 @@ export {
   SEARCH_TERM_LIMIT,
   normalizeSearchText,
   SearchCriteriaSchema,
-  SearchProfileInputSchema,
   SearchProfileResponseSchema,
   SearchProfileSchema,
   SearchProfileSnapshotSchema,

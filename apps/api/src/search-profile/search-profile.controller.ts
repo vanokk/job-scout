@@ -16,7 +16,7 @@ import {
   SEARCH_ROLE_MAX_LENGTH,
   SEARCH_TERM_LIMIT,
   SEARCH_TERM_MAX_LENGTH,
-  SearchProfileInputSchema,
+  SearchCriteriaSchema,
 } from '@job-scout/shared';
 import type { SearchProfile } from '@job-scout/shared';
 import type { Request } from 'express';
@@ -62,6 +62,7 @@ export class SearchProfileController {
     schema: {
       type: 'object',
       additionalProperties: false,
+      required: ['role', 'requiredTechnologies', 'excludedKeywords'],
       properties: {
         role: { type: 'string', maxLength: SEARCH_ROLE_MAX_LENGTH },
         requiredTechnologies: termListProperty,
@@ -72,7 +73,7 @@ export class SearchProfileController {
   put(@Req() request: Request, @Body() input: unknown) {
     assertAllowedAuthOrigin(request.headers.origin);
     if (!request.is('application/json')) throw new UnsupportedMediaTypeException('json_required');
-    const criteria = SearchProfileInputSchema.safeParse(input);
+    const criteria = SearchCriteriaSchema.safeParse(input);
     if (!criteria.success) throw new BadRequestException('invalid_search_criteria');
     return this.withProfileOwner(request, (connection, userId) =>
       this.profiles.save(connection, userId, criteria.data),

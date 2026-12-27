@@ -23,8 +23,8 @@ export function AccountSession({
   const [session, setSession] = useState<Session>({ status: 'checking' });
   const [attempt, setAttempt] = useState(0);
 
-  const recheckSession = useCallback(() => {
-    setSession({ status: 'checking' });
+  const recheckSession = useCallback((keepDraft = false) => {
+    setSession((current) => ({ status: 'checking', user: keepDraft ? current.user : undefined }));
     setAttempt((current) => current + 1);
   }, []);
 
@@ -43,7 +43,7 @@ export function AccountSession({
           router.replace('/login');
         }
       } catch {
-        if (!signal.aborted) setSession({ status: 'unavailable' });
+        if (!signal.aborted) setSession((current) => ({ ...current, status: 'unavailable' }));
       }
     }
 
@@ -97,7 +97,7 @@ export function AccountSession({
       {session.status === 'unavailable' && (
         <>
           <p role="alert">Сейчас проверить сессию не удалось.</p>
-          <button type="button" className={authButtonClass} onClick={recheckSession}>
+          <button type="button" className={authButtonClass} onClick={() => recheckSession(true)}>
             Повторить попытку
           </button>
         </>

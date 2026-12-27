@@ -44,12 +44,6 @@ export const SearchCriteriaSchema = z
   })
   .readonly();
 
-export const SearchProfileInputSchema = z.strictObject({
-  role: SearchRoleSchema.default(''),
-  requiredTechnologies: SearchTermListSchema.default([]),
-  excludedKeywords: SearchTermListSchema.default([]),
-});
-
 export const SearchProfileSchema = z.strictObject({
   id: z.string().regex(/^[1-9]\d{0,19}$/),
   criteria: SearchCriteriaSchema,

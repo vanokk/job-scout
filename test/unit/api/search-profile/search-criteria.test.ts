@@ -1,17 +1,19 @@
-import { SearchProfileInputSchema } from '@job-scout/shared';
+import { SearchCriteriaSchema } from '@job-scout/shared';
 import { describe, expect, test } from 'vitest';
 
 import { matchesSearchCriteria } from '../../../../apps/api/src/search-profile/matches-search-criteria';
 
+const emptyCriteria = { role: '', requiredTechnologies: [], excludedKeywords: [] };
+
 describe('search criteria', () => {
-  test('normalizes optional criteria and rejects fields outside the profile contract', () => {
-    expect(SearchProfileInputSchema.parse({})).toEqual({
-      role: '',
-      requiredTechnologies: [],
-      excludedKeywords: [],
-    });
+  test('accepts explicit empty criteria and rejects omitted or unsupported fields', () => {
+    expect(SearchCriteriaSchema.parse(emptyCriteria)).toEqual(emptyCriteria);
+    expect(SearchCriteriaSchema.safeParse({}).success).toBe(false);
+    expect(SearchCriteriaSchema.safeParse({ role: '', requiredTechnologies: [] }).success).toBe(
+      false,
+    );
     expect(
-      SearchProfileInputSchema.parse({
+      SearchCriteriaSchema.parse({
         role: '  BACKEND   Developer ',
         requiredTechnologies: [' C++ ', 'c++', '', '.NET'],
         excludedKeywords: [' Out  Staff ', 'out staff'],
@@ -21,18 +23,22 @@ describe('search criteria', () => {
       requiredTechnologies: ['C++', '.NET'],
       excludedKeywords: ['Out Staff'],
     });
-    expect(SearchProfileInputSchema.safeParse({ userId: '23' }).success).toBe(false);
-    expect(SearchProfileInputSchema.safeParse({ role: 'r'.repeat(151) }).success).toBe(false);
+    expect(SearchCriteriaSchema.safeParse({ ...emptyCriteria, userId: '23' }).success).toBe(false);
     expect(
-      SearchProfileInputSchema.safeParse({ requiredTechnologies: ['x'.repeat(81)] }).success,
+      SearchCriteriaSchema.safeParse({ ...emptyCriteria, role: 'r'.repeat(151) }).success,
     ).toBe(false);
     expect(
-      SearchProfileInputSchema.safeParse({ excludedKeywords: Array(31).fill('word') }).success,
+      SearchCriteriaSchema.safeParse({ ...emptyCriteria, requiredTechnologies: ['x'.repeat(81)] })
+        .success,
+    ).toBe(false);
+    expect(
+      SearchCriteriaSchema.safeParse({ ...emptyCriteria, excludedKeywords: Array(31).fill('word') })
+        .success,
     ).toBe(false);
   });
 
   test('matches the whole role phrase in the title and any technology in either field', () => {
-    const criteria = SearchProfileInputSchema.parse({
+    const criteria = SearchCriteriaSchema.parse({
       role: 'backend developer',
       requiredTechnologies: ['Java', 'Kotlin'],
       excludedKeywords: ['OUT STAFF'],
@@ -69,12 +75,18 @@ describe('search criteria', () => {
     ['Node.js', 'node.JS.', true],
     ['[JS]', '[JS]', true],
   ])('matches technology %s against %s', (technology, title, matches) => {
-    const criteria = SearchProfileInputSchema.parse({ requiredTechnologies: [technology] });
+    const criteria = SearchCriteriaSchema.parse({
+      ...emptyCriteria,
+      requiredTechnologies: [technology],
+    });
     expect(matchesSearchCriteria({ title }, criteria)).toBe(matches);
   });
 
   test('applies exclusions in each text field and ignores unknown vacancy data', () => {
-    const criteria = SearchProfileInputSchema.parse({ excludedKeywords: ['part time', 'senior'] });
+    const criteria = SearchCriteriaSchema.parse({
+      ...emptyCriteria,
+      excludedKeywords: ['part time', 'senior'],
+    });
     expect(matchesSearchCriteria({ title: 'Full time', summary: 'PART\nTIME' }, criteria)).toBe(
       false,
     );
@@ -87,6 +99,6 @@ describe('search criteria', () => {
       location: null,
     };
     expect(matchesSearchCriteria(vacancy, criteria)).toBe(true);
-    expect(matchesSearchCriteria(vacancy, SearchProfileInputSchema.parse({}))).toBe(true);
+    expect(matchesSearchCriteria(vacancy, SearchCriteriaSchema.parse(emptyCriteria))).toBe(true);
   });
 });
