@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/mysql2';
 import type { MySql2Database } from 'drizzle-orm/mysql2';
+import type { RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -18,6 +19,7 @@ import {
 } from '../../../apps/api/src/database/schema';
 
 const checkConstraintErrno = 4025;
+const invalidEnumErrno = 1265;
 const observedAt = new Date('2026-12-27T13:14:15.432Z');
 const profileCriteria = {
   name: 'Search',
@@ -278,6 +280,15 @@ describe('search schema on MariaDB', () => {
       checkConstraintErrno,
     );
 
+    const profileId = await insertProfile(userId);
+    await expectConstraint(
+      db.insert(scanJobs).values({
+        ...jobValues(userId, profileId),
+        status: sql`${'invalid-status'}`,
+      }),
+      invalidEnumErrno,
+    );
+
     const sourceId = await insertSource();
     await expectConstraint(
       db.update(sources).set({ minIntervalSeconds: 0 }).where(eq(sources.id, sourceId)),
@@ -343,40 +354,41 @@ describe('search schema on MariaDB', () => {
   });
 });
 
-async function insertUser() {
-  const [{ id }] = await db
-    .insert(users)
-    .values({ email: `search-${randomBytes(8).toString('hex')}@example.test` })
-    .$returningId();
+async function insertAndReadId(insert: PromiseLike<unknown>): Promise<bigint> {
+  if (!connection) throw new Error('Test connection was not initialized');
+
+  await insert;
+  // Read the connection-local ID as text to preserve values above Number.MAX_SAFE_INTEGER.
+  const [[{ id }]] = await connection.query<(RowDataPacket & { id: string })[]>(
+    'SELECT CAST(LAST_INSERT_ID() AS CHAR) AS id',
+  );
   return BigInt(id);
 }
 
-async function insertProfile(userId: bigint) {
-  const [{ id }] = await db
-    .insert(searchProfiles)
-    .values({ ...profileCriteria, userId })
-    .$returningId();
-  return BigInt(id);
+function insertUser() {
+  const email = `search-${randomBytes(8).toString('hex')}@example.test`;
+  return insertAndReadId(db.insert(users).values({ email }));
 }
 
-async function insertSource() {
+function insertProfile(userId: bigint) {
+  return insertAndReadId(db.insert(searchProfiles).values({ ...profileCriteria, userId }));
+}
+
+function insertSource() {
   const code = `test-${randomBytes(8).toString('hex')}`;
-  const [{ id }] = await db
-    .insert(sources)
-    .values({
+  return insertAndReadId(
+    db.insert(sources).values({
       code,
       name: code,
       baseUrl: 'https://example.test',
       enabled: false,
       minIntervalSeconds: 1,
-    })
-    .$returningId();
-  return BigInt(id);
+    }),
+  );
 }
 
-async function insertVacancy(values: ReturnType<typeof vacancyValues>) {
-  const [{ id }] = await db.insert(vacancies).values(values).$returningId();
-  return BigInt(id);
+function insertVacancy(values: ReturnType<typeof vacancyValues>) {
+  return insertAndReadId(db.insert(vacancies).values(values));
 }
 
 function vacancyValues(sourceId: bigint) {
@@ -422,13 +434,10 @@ function sightingValues(scanTaskId: bigint, vacancyId: bigint) {
 
 async function insertRun(owner: bigint, profileId: bigint, sourceId: bigint, vacancyId: bigint) {
   const values = jobValues(owner, profileId);
-  const [{ id: jobId }] = await db.insert(scanJobs).values(values).$returningId();
-  const [{ id: taskId }] = await db
-    .insert(scanTasks)
-    .values(taskValues(BigInt(jobId), sourceId))
-    .$returningId();
-  await db.insert(vacancySightings).values(sightingValues(BigInt(taskId), vacancyId));
-  return { jobId: BigInt(jobId), taskId: BigInt(taskId), idempotencyKey: values.idempotencyKey };
+  const jobId = await insertAndReadId(db.insert(scanJobs).values(values));
+  const taskId = await insertAndReadId(db.insert(scanTasks).values(taskValues(jobId, sourceId)));
+  await db.insert(vacancySightings).values(sightingValues(taskId, vacancyId));
+  return { jobId, taskId, idempotencyKey: values.idempotencyKey };
 }
 
 function sightingTasksFor(userId: bigint) {
