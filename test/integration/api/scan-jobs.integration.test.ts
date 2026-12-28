@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import {
   AuthUserSchema,
   SCAN_IDEMPOTENCY_HEADER,
+  SEARCH_RESULTS_PAGE_SIZE,
   SEARCH_PROFILE_OWNER_HEADER,
   SearchProfileResponseSchema,
   SearchResultsSchema,
@@ -559,14 +560,19 @@ function expireLease(jobId: string) {
   );
 }
 
-async function insertSighting(taskId: string, code: string, matches: boolean, isNew: boolean) {
+async function insertVacancy(code: string, title: string) {
   const url = `https://example.test/${randomUUID()}`;
   const hash = createHash('sha256').update(url).digest();
   await pool.execute(
     `INSERT INTO vacancies (source_id, original_url, normalized_url, url_hash, title, stack, content_hash, first_seen_at, last_seen_at)
-     SELECT id, ?, ?, ?, 'Fixture', JSON_ARRAY(), ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3) FROM sources WHERE code = ?`,
-    [url, url, hash, hash, code],
+     SELECT id, ?, ?, ?, ?, JSON_ARRAY(), ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3) FROM sources WHERE code = ?`,
+    [url, url, hash, title, hash, code],
   );
+  return hash;
+}
+
+async function insertSighting(taskId: string, code: string, matches: boolean, isNew: boolean) {
+  const hash = await insertVacancy(code, 'Fixture');
   await pool.execute(
     `INSERT INTO vacancy_sightings (scan_task_id, vacancy_id, seen_at, source_observed_at, matches_profile, is_new_for_user, is_new_global)
      SELECT ?, id, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), ?, ?, TRUE FROM vacancies WHERE url_hash = ?`,
@@ -581,6 +587,72 @@ function deferredSignal() {
   });
   return { promise, resolve };
 }
+
+test('paginates personal vacancies and combines filters before slicing a page', async () => {
+  const owner = await register();
+  const other = await register();
+  const firstSource = await createSource(false);
+  const secondSource = await createSource(false);
+  const privateSource = await createSource(false);
+
+  async function addResult(userId: string, source: string, title: string, status = 'new') {
+    const hash = await insertVacancy(source, title);
+    await pool.execute(
+      `INSERT INTO user_vacancies (user_id, vacancy_id, status, created_at)
+       SELECT ?, id, ?, '2026-01-02 03:04:05.001' FROM vacancies WHERE url_hash = ?`,
+      [userId, status, hash],
+    );
+  }
+
+  await addResult(owner.id, firstSource, 'Old match', 'interesting');
+  for (let index = 0; index < SEARCH_RESULTS_PAGE_SIZE; index++) {
+    await addResult(owner.id, firstSource, `Vacancy ${index}`);
+  }
+  await addResult(owner.id, secondSource, 'Other source', 'interesting');
+  await addResult(other.id, privateSource, 'Second account only', 'interesting');
+
+  const firstPage = await searchResults(owner);
+  expect(firstPage.vacancies).toHaveLength(SEARCH_RESULTS_PAGE_SIZE);
+  expect(firstPage.vacancies[0]?.title).toBe('Other source');
+  expect(firstPage.hasNextPage).toBe(true);
+  expect(firstPage.sources.map(({ code }) => code)).toEqual([firstSource, secondSource].sort());
+
+  const secondPage = await searchResults(owner, '?page=2');
+  expect(secondPage.vacancies.map(({ title }) => title)).toEqual(['Vacancy 0', 'Old match']);
+  expect(secondPage.hasNextPage).toBe(false);
+  expect(await searchResults(owner, '?page=3')).toMatchObject({
+    vacancies: [],
+    hasNextPage: false,
+  });
+  const fullPage = await searchResults(owner, '?status=new');
+  expect(fullPage.vacancies).toHaveLength(SEARCH_RESULTS_PAGE_SIZE);
+  expect(fullPage.hasNextPage).toBe(false);
+
+  const filtered = await searchResults(owner, `?status=interesting&source=${firstSource}`);
+  expect(filtered.vacancies).toMatchObject([{ title: 'Old match', status: 'interesting' }]);
+  expect(filtered.vacancies).toHaveLength(1);
+  expect(filtered.sources).toEqual(firstPage.sources);
+
+  const empty = await searchResults(owner, `?source=${privateSource}`);
+  expect(empty).toMatchObject({ vacancies: [], hasNextPage: false, sources: firstPage.sources });
+  expect(await searchResults(other, '?status=interesting')).toMatchObject({
+    vacancies: [{ title: 'Second account only' }],
+    sources: [{ code: privateSource }],
+  });
+});
+
+test.each(['page=0', 'page=1.5', 'page=9999999999999999999', 'page=1&page=2', 'status=unknown'])(
+  'rejects invalid vacancy query %s',
+  async (query) => {
+    const owner = await register();
+    const response = await fetch(`${base}/search-results?${query}`, {
+      headers: sessionHeaders(owner),
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({ message: 'invalid_search_results_query' });
+  },
+);
 
 test('imports three DOU items, shares one cache, and preserves personal match fields across scans', async () => {
   const fixture = await prepareDouFixture();
@@ -978,8 +1050,10 @@ async function startDouJob(owner: Session) {
   return readJob(response);
 }
 
-async function searchResults(owner: Session) {
-  const response = await fetch(base + '/search-results', { headers: sessionHeaders(owner) });
+async function searchResults(owner: Session, query = '') {
+  const response = await fetch(base + '/search-results' + query, {
+    headers: sessionHeaders(owner),
+  });
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('no-store');
   return SearchResultsSchema.parse(await response.json());

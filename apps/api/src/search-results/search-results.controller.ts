@@ -1,6 +1,14 @@
-import { ConflictException, Controller, Get, Req, Res, UseFilters } from '@nestjs/common';
-import { ApiCookieAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { SEARCH_PROFILE_OWNER_HEADER } from '@job-scout/shared';
+import {
+  BadRequestException,
+  ConflictException,
+  Controller,
+  Get,
+  Req,
+  Res,
+  UseFilters,
+} from '@nestjs/common';
+import { ApiCookieAuth, ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { SEARCH_PROFILE_OWNER_HEADER, SearchResultsQuerySchema } from '@job-scout/shared';
 import type { Request, Response } from 'express';
 
 import { AuthError } from '../auth/auth.errors';
@@ -21,7 +29,10 @@ export class SearchResultsController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'Read recent vacancies and the current scan for the signed-in user' })
+  @ApiOperation({ summary: 'Read a page of vacancies and the current scan for the signed-in user' })
+  @ApiQuery({ name: 'page', type: Number, required: false })
+  @ApiQuery({ name: 'status', type: String, required: false })
+  @ApiQuery({ name: 'source', type: String, required: false })
   get(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
     response.setHeader('Cache-Control', 'no-store');
     const token = readSessionToken(request);
@@ -30,7 +41,9 @@ export class SearchResultsController {
       if (request.headers[SEARCH_PROFILE_OWNER_HEADER] !== user.id) {
         throw new ConflictException('session_changed');
       }
-      return this.results.read(connection, user.id);
+      const query = SearchResultsQuerySchema.safeParse(request.query);
+      if (!query.success) throw new BadRequestException('invalid_search_results_query');
+      return this.results.read(connection, user.id, query.data);
     });
   }
 }

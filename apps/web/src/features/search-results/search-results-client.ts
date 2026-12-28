@@ -1,9 +1,24 @@
 import { SEARCH_PROFILE_OWNER_HEADER, SearchResultsSchema } from '@job-scout/shared';
+import type { SearchResultsQuery } from '@job-scout/shared';
 
 import { SessionChanged } from '../../lib/session-changed';
 
-export async function fetchSearchResults(userId: string, signal: AbortSignal) {
-  const response = await fetch('/api/search-results', {
+export function searchResultsParams({ page, status, source }: SearchResultsQuery) {
+  const params = new URLSearchParams();
+  if (page > 1) params.set('page', String(page));
+  if (status) params.set('status', status);
+  if (source) params.set('source', source);
+  return params;
+}
+
+export async function fetchSearchResults(
+  userId: string,
+  query: SearchResultsQuery,
+  signal: AbortSignal,
+) {
+  const params = searchResultsParams(query).toString();
+  const url = params ? `/api/search-results?${params}` : '/api/search-results';
+  const response = await fetch(url, {
     headers: { [SEARCH_PROFILE_OWNER_HEADER]: userId },
     credentials: 'same-origin',
     cache: 'no-store',
