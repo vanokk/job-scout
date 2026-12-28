@@ -47,7 +47,7 @@ export function useStartScan(
       if (controller.signal.aborted) return;
       pending.current = null;
       if (result === 'started') {
-        const filters = { queryKey: searchResultsKey(userId), exact: true };
+        const filters = { queryKey: searchResultsKey(userId) };
         // A pending initial read can still contain the state before this scan existed.
         await queryClient.cancelQueries(filters);
         void queryClient.invalidateQueries(filters);

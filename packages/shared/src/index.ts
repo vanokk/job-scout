@@ -45,5 +45,15 @@ export {
 export type { ScanJob } from './scan-job';
 
 export { normalizeVacancyUrl } from './normalize-vacancy-url';
-export { ScanErrorCodeSchema, SearchResultsSchema } from './search-results';
-export type { ScanErrorCode, SearchResults, VacancyResult } from './search-results';
+export {
+  SEARCH_RESULTS_PAGE_SIZE,
+  ScanErrorCodeSchema,
+  SearchResultsQuerySchema,
+  SearchResultsSchema,
+} from './search-results';
+export type {
+  ScanErrorCode,
+  SearchResults,
+  SearchResultsQuery,
+  VacancyResult,
+} from './search-results';

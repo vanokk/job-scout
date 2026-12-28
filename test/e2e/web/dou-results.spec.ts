@@ -137,6 +137,12 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
       'https://jobs.dou.ua/companies/jobscout-fixture/vacancies/' + id + '01/',
     );
     await expect(results.getByText('Новая')).toBeVisible();
+    const status = results.getByRole('combobox', { name: 'Статус' });
+    await status.selectOption('interesting');
+    await expect(results.getByText('По выбранным фильтрам вакансий нет.')).toBeVisible();
+    await expect(title).toHaveCount(0);
+    await status.selectOption('');
+    await expect(title).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('dou-fixture-success.png'), fullPage: true });
 
     await pool.execute(
