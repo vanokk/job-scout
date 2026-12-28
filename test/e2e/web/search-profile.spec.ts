@@ -139,6 +139,7 @@ test('starts from saved criteria, retries a lost reply and keeps the unsaved dra
   authEmails: [email, otherEmail],
   scanFixture: { pool, source },
 }, testInfo) => {
+  test.skip(process.env.PLAYWRIGHT_DOU_FIXTURE === '1', 'Requires the default source mode');
   const origin = requireOrigin(baseURL);
   await register(context, origin, otherEmail);
   const otherCookies = await context.cookies();

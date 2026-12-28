@@ -10,6 +10,8 @@ import { SearchProfileController } from './search-profile/search-profile.control
 import { SearchProfileService } from './search-profile/search-profile.service';
 import { ScanJobsController } from './scan-jobs/scan-jobs.controller';
 import { ScanJobsService } from './scan-jobs/scan-jobs.service';
+import { SearchResultsController } from './search-results/search-results.controller';
+import { SearchResultsService } from './search-results/search-results.service';
 
 @Module({
   controllers: [
@@ -18,6 +20,7 @@ import { ScanJobsService } from './scan-jobs/scan-jobs.service';
     LocalEmailController,
     SearchProfileController,
     ScanJobsController,
+    SearchResultsController,
   ],
   providers: [
     DatabaseService,
@@ -25,6 +28,7 @@ import { ScanJobsService } from './scan-jobs/scan-jobs.service';
     LocalEmailAdapter,
     SearchProfileService,
     ScanJobsService,
+    SearchResultsService,
   ],
 })
 export class AppModule {}

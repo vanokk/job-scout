@@ -9,6 +9,7 @@ import type { ScanJob } from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import { hasDatabaseErrorCode } from '../database/retry-transaction';
+import { DOU_SOURCE, isDouFixtureMode } from '../rss/rss-mode';
 import { createSearchProfileSnapshot } from '../search-profile/search-profile-snapshot';
 import { SearchProfileService } from '../search-profile/search-profile.service';
 
@@ -39,14 +40,15 @@ export class ScanJobsService {
 
     const profile = await this.profiles.findOwned(connection, userId, profileId);
     if (!profile) throw new NotFoundException('search_profile_not_found');
-    const sources = await this.findEnabledSources(connection, profile.enabledSources);
+    const isFixture = isDouFixtureMode();
+    const sources = await this.findEnabledSources(connection, profile.enabledSources, isFixture);
     if (sources.length === 0) throw new ConflictException('scan_sources_unavailable');
     await this.checkRateLimit(connection, userId);
 
-    const snapshot = createSearchProfileSnapshot({
-      ...profile,
-      enabledSources: sources.map((source) => source.code),
-    });
+    const snapshot = createSearchProfileSnapshot(
+      { ...profile, enabledSources: sources.map((source) => source.code) },
+      isFixture,
+    );
     try {
       await connection.execute(
         `INSERT INTO scan_jobs (user_id, search_profile_id, idempotency_key, profile_snapshot,
@@ -79,12 +81,17 @@ export class ScanJobsService {
     return rows[0];
   }
 
-  private async findEnabledSources(connection: PoolConnection, codes: readonly string[]) {
+  private async findEnabledSources(
+    connection: PoolConnection,
+    codes: readonly string[],
+    isFixture: boolean,
+  ) {
+    if (isFixture) codes = codes.filter((code) => code === DOU_SOURCE);
     if (codes.length === 0) return [];
     const [rows] = await connection.execute<SourceRow[]>(
-      `SELECT id, code FROM sources WHERE code IN (${codes.map(() => '?').join(', ')}) AND enabled = TRUE
+      `SELECT id, code FROM sources WHERE code IN (${codes.map(() => '?').join(', ')}) AND enabled = ?
        ORDER BY id LOCK IN SHARE MODE`,
-      [...codes],
+      [...codes, !isFixture],
     );
     return rows;
   }

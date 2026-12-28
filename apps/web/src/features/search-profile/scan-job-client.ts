@@ -4,7 +4,7 @@ import {
   StartScanResponseSchema,
 } from '@job-scout/shared';
 
-import { ProfileSessionChanged } from './search-profile-client';
+import { SessionChanged } from '../../lib/session-changed';
 
 export async function startScanJob(
   userId: string,
@@ -24,17 +24,18 @@ export async function startScanJob(
     cache: 'no-store',
     signal,
   });
-  if (response.status === 401) throw new ProfileSessionChanged();
+  if (response.status === 401) throw new SessionChanged();
   if (response.status === 404) return 'profile_unavailable';
   if (response.status === 429) return 'rate_limited';
   if (response.status === 409) {
     const body: unknown = await response.json();
     if (typeof body === 'object' && body !== null && 'message' in body) {
-      if (body.message === 'session_changed') throw new ProfileSessionChanged();
+      if (body.message === 'session_changed') throw new SessionChanged();
       if (body.message === 'scan_sources_unavailable') return 'sources_unavailable';
       if (body.message === 'idempotency_key_conflict') return 'key_conflict';
     }
   }
   if (!response.ok) throw new Error('Scan job API unavailable');
-  return StartScanResponseSchema.parse(await response.json()).job.status;
+  StartScanResponseSchema.parse(await response.json());
+  return 'started';
 }

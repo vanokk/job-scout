@@ -80,6 +80,7 @@ describe('email/password authentication API', () => {
       '/health',
       '/scan-jobs',
       '/search-profile',
+      '/search-results',
     ]);
     expect(openApi.components?.securitySchemes).toHaveProperty('session');
   });

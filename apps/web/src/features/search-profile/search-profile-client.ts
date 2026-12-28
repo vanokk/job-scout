@@ -1,7 +1,7 @@
 import { SEARCH_PROFILE_OWNER_HEADER, SearchProfileResponseSchema } from '@job-scout/shared';
 import type { SearchCriteria, SearchProfile } from '@job-scout/shared';
 
-export class ProfileSessionChanged extends Error {}
+import { SessionChanged } from '../../lib/session-changed';
 
 export function fetchSearchProfile(userId: string, signal: AbortSignal) {
   return requestSearchProfile(userId, { signal });
@@ -34,7 +34,7 @@ async function requestSearchProfile(
     cache: 'no-store',
     credentials: 'same-origin',
   });
-  if (response.status === 401 || response.status === 409) throw new ProfileSessionChanged();
+  if (response.status === 401 || response.status === 409) throw new SessionChanged();
   if (!response.ok) throw new Error('Search profile API unavailable');
   return SearchProfileResponseSchema.parse(await response.json()).profile;
 }

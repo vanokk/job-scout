@@ -4,7 +4,8 @@ import type { SearchProfile } from '@job-scout/shared';
 import { useEffect, useState } from 'react';
 
 import { buttonClass } from '../../../components/ui/form-styles';
-import { fetchSearchProfile, ProfileSessionChanged } from '../search-profile-client';
+import { SessionChanged } from '../../../lib/session-changed';
+import { fetchSearchProfile } from '../search-profile-client';
 import { SearchProfileForm } from './SearchProfileForm';
 
 export function SearchProfileSettings({
@@ -29,7 +30,7 @@ export function SearchProfileSettings({
       })
       .catch((error: unknown) => {
         if (signal.aborted) return;
-        if (error instanceof ProfileSessionChanged) onSessionChanged();
+        if (error instanceof SessionChanged) onSessionChanged();
         else setProfile('unavailable');
       });
     return () => controller.abort();

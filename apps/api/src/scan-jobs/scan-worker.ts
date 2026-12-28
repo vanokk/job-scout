@@ -3,6 +3,8 @@ import { SearchProfileSnapshotSchema } from '@job-scout/shared';
 import type { SearchProfileSnapshot } from '@job-scout/shared';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 
+import { saveScanResults, VacancyIdentityConflict } from './save-scan-results';
+import type { PreparedScanResults } from './save-scan-results';
 import { finishScanClaim, nextScanStep } from './scan-queue';
 import type { ScanClaim } from './scan-queue';
 import { ATTEMPT_TIMEOUT_MS, MAX_STEPS_PER_PASS, PASS_BUDGET_MS } from './scan-worker-policy';
@@ -17,7 +19,9 @@ type ScanTask = Omit<ScanClaim, 'profileSnapshot' | 'isSourceEnabled'> & {
 export type ScanTaskHandler = (
   task: ScanTask,
   signal: AbortSignal,
-) => Promise<'completed' | 'deferred' | 'retry' | 'failed'>;
+) => Promise<HandlerOutcome | 'completed' | 'deferred' | 'retry' | 'failed'>;
+
+type HandlerOutcome = AttemptOutcome | { kind: 'prepared'; result: PreparedScanResults };
 
 type PassResult = { busy: boolean; steps: number; failures: ScanErrorCode[] };
 type LockRow = RowDataPacket & { result: number | null };
@@ -73,9 +77,11 @@ async function processQueue(
     }
 
     const hasBudget = performance.now() + ATTEMPT_TIMEOUT_MS < deadline;
-    const outcome: AttemptOutcome = hasBudget
+    const prepared: HandlerOutcome = hasBudget
       ? await handleClaim(next.claim, handler)
       : { kind: 'deferred' };
+    const outcome = await persistOutcome(connection, next.claim, prepared);
+    if (!outcome) break;
     const result = await finishScanClaim(connection, next.claim, outcome);
     if (result?.failedWith) failures.push(result.failedWith);
     // Give an aborted handler no more work in this process.
@@ -90,28 +96,49 @@ async function processQueue(
   return { busy: false, steps, failures };
 }
 
-async function handleClaim(claim: ScanClaim, handler?: ScanTaskHandler): Promise<AttemptOutcome> {
-  if (!claim.isSourceEnabled) return { kind: 'failed', errorCode: 'source_disabled' };
-  if (!handler) return { kind: 'failed', errorCode: 'source_handler_unavailable' };
+async function persistOutcome(
+  connection: PoolConnection,
+  claim: ScanClaim,
+  outcome: HandlerOutcome,
+): Promise<AttemptOutcome | undefined> {
+  if (outcome.kind !== 'prepared') return outcome;
+  try {
+    if (await saveScanResults(connection, claim, outcome.result)) return { kind: 'completed' };
+  } catch (error) {
+    return error instanceof VacancyIdentityConflict
+      ? { kind: 'failed', errorCode: 'vacancy_identity_conflict' }
+      : { kind: 'retry', errorCode: 'source_error' };
+  }
+}
+
+async function handleClaim(claim: ScanClaim, handler?: ScanTaskHandler): Promise<HandlerOutcome> {
   const snapshot = readSnapshot(claim.profileSnapshot);
+  const isFixture = snapshot?.version === 2;
+  if (claim.isSourceEnabled === isFixture) {
+    return { kind: 'failed', errorCode: 'source_disabled' };
+  }
+  if (!handler) return { kind: 'failed', errorCode: 'source_handler_unavailable' };
   if (!snapshot) return { kind: 'failed', errorCode: 'invalid_scan_snapshot' };
 
   const deadline = performance.now() + ATTEMPT_TIMEOUT_MS;
   const abort = new AbortController();
   const timedOut = { kind: 'retry', errorCode: 'source_timeout' } as const;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<AttemptOutcome>((resolve) => {
+  const timeout = new Promise<HandlerOutcome>((resolve) => {
     timer = setTimeout(() => resolve(timedOut), ATTEMPT_TIMEOUT_MS);
   });
-  const { taskId, userId, jobId, sourceCode, leaseToken } = claim;
-  let outcome: AttemptOutcome;
+  const { taskId, userId, jobId, sourceId, sourceCode, leaseToken } = claim;
+  let outcome: HandlerOutcome;
   try {
     const operation = handler(
-      { taskId, userId, jobId, sourceCode, leaseToken, snapshot },
+      { taskId, userId, jobId, sourceId, sourceCode, leaseToken, snapshot },
       abort.signal,
-    ).then((kind): AttemptOutcome =>
-      kind === 'retry' || kind === 'failed' ? { kind, errorCode: 'source_error' } : { kind },
-    );
+    ).then((value): HandlerOutcome => {
+      if (typeof value !== 'string') return value;
+      return value === 'retry' || value === 'failed'
+        ? { kind: value, errorCode: 'source_error' }
+        : { kind: value };
+    });
     outcome = await Promise.race([operation, timeout]);
   } catch {
     outcome = { kind: 'retry', errorCode: 'source_error' };
