@@ -29,7 +29,10 @@ export async function retryLockConflict<T>(operation: () => Promise<T>): Promise
   }
 }
 
-export function scanTransaction<T>(connection: PoolConnection, operation: () => Promise<T>) {
+export function scanTransaction<T>(
+  connection: Pick<PoolConnection, 'beginTransaction' | 'commit' | 'rollback' | 'destroy'>,
+  operation: () => Promise<T>,
+) {
   return retryLockConflict(async () => {
     await connection.beginTransaction();
     try {

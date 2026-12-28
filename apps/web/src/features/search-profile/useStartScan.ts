@@ -29,6 +29,12 @@ export function useStartScan(
     if (isSessionVerified) return () => request.current?.abort();
   }, [isSessionVerified]);
 
+  function resetAfterSave() {
+    request.current?.abort();
+    pending.current = null;
+    setNotice(undefined);
+  }
+
   async function start(profileId: string) {
     if (!isSessionVerified || request.current) return;
     const controller = new AbortController();
@@ -53,5 +59,10 @@ export function useStartScan(
     }
   }
 
-  return { start, isStarting, message: notice === undefined ? undefined : messages[notice] };
+  return {
+    start,
+    resetAfterSave,
+    isStarting,
+    message: notice === undefined ? undefined : messages[notice],
+  };
 }

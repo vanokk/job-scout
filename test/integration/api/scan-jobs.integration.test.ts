@@ -13,9 +13,11 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
 
 import { AppModule } from '../../../apps/api/src/app.module';
 import { DatabaseService } from '../../../apps/api/src/database/database.service';
+import { noStoreScanResponse } from '../../../apps/api/src/scan-jobs/scan-jobs.controller';
 import { ScanJobsService } from '../../../apps/api/src/scan-jobs/scan-jobs.service';
 import { finishScanClaim, nextScanStep } from '../../../apps/api/src/scan-jobs/scan-queue';
 import { runScanPass } from '../../../apps/api/src/scan-jobs/scan-worker';
+import { ATTEMPT_TIMEOUT_MS } from '../../../apps/api/src/scan-jobs/scan-worker-policy';
 
 const origin = 'http://127.0.0.1:3100';
 const criteria = {
@@ -35,6 +37,7 @@ beforeAll(async () => {
   vi.stubEnv('AUTH_ALLOWED_ORIGIN', origin);
   vi.stubEnv('NODE_ENV', 'test');
   app = await NestFactory.create(AppModule, { logger: false });
+  app.use('/scan-jobs', noStoreScanResponse);
   await app.listen(0, '127.0.0.1');
   base = await app.getUrl();
   pool = app.get(DatabaseService).pool;
@@ -94,6 +97,13 @@ test('enforces session, browser origin, expected owner and an owned saved profil
   ).toBe(400);
   expect((await requestScan(owner, { ...input, snapshot: criteria })).status).toBe(400);
   expect((await requestScan(owner, { ...input, searchProfileId: 1 })).status).toBe(400);
+  const malformed = await fetch(`${base}/scan-jobs`, {
+    method: 'POST',
+    headers: { ...sessionHeaders(owner), [SCAN_IDEMPOTENCY_HEADER]: randomUUID() },
+    body: '{',
+  });
+  expect(malformed.status).toBe(400);
+  expect(malformed.headers.get('cache-control')).toBe('no-store');
   const unavailable = await requestScan(owner, input);
   expect(unavailable.status).toBe(409);
   expect(unavailable.headers.get('cache-control')).toBe('no-store');
@@ -389,6 +399,32 @@ test('fails an enabled source with no handler and skips the handler after a sour
     { status: 'failed', error_code: 'source_disabled' },
   ]);
 });
+
+test.each(['resolve', 'reject'])(
+  'treats a late handler %s as timed out before the timer callback runs',
+  async (settlement) => {
+    const owner = await register();
+    const job = await createJob(owner, [await createSource()]);
+    const aborted = vi.fn();
+    const clock = vi.spyOn(performance, 'now');
+    try {
+      await expect(
+        runScanPass(pool, async (_task, signal) => {
+          signal.addEventListener('abort', aborted, { once: true });
+          clock.mockReturnValue(performance.now() + ATTEMPT_TIMEOUT_MS + 1);
+          if (settlement === 'reject') throw new Error('Late source failure');
+          return 'completed';
+        }),
+      ).resolves.toMatchObject({ steps: 1, failures: [] });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(aborted).toHaveBeenCalledOnce();
+    expect(await tasks(job.id)).toMatchObject([
+      { status: 'queued', attempts: 1, error_code: 'source_timeout' },
+    ]);
+  },
+);
 
 async function register(): Promise<Session> {
   const response = await fetch(`${base}/auth/register`, {

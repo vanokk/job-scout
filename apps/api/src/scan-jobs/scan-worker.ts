@@ -96,15 +96,15 @@ async function handleClaim(claim: ScanClaim, handler?: ScanTaskHandler): Promise
   const snapshot = readSnapshot(claim.profileSnapshot);
   if (!snapshot) return { kind: 'failed', errorCode: 'invalid_scan_snapshot' };
 
+  const deadline = performance.now() + ATTEMPT_TIMEOUT_MS;
   const abort = new AbortController();
+  const timedOut = { kind: 'retry', errorCode: 'source_timeout' } as const;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<AttemptOutcome>((resolve) => {
-    timer = setTimeout(() => {
-      resolve({ kind: 'retry', errorCode: 'source_timeout' });
-      abort.abort();
-    }, ATTEMPT_TIMEOUT_MS);
+    timer = setTimeout(() => resolve(timedOut), ATTEMPT_TIMEOUT_MS);
   });
   const { taskId, userId, jobId, sourceCode, leaseToken } = claim;
+  let outcome: AttemptOutcome;
   try {
     const operation = handler(
       { taskId, userId, jobId, sourceCode, leaseToken, snapshot },
@@ -112,12 +112,19 @@ async function handleClaim(claim: ScanClaim, handler?: ScanTaskHandler): Promise
     ).then((kind): AttemptOutcome =>
       kind === 'retry' || kind === 'failed' ? { kind, errorCode: 'source_error' } : { kind },
     );
-    return await Promise.race([operation, timeout]);
+    outcome = await Promise.race([operation, timeout]);
   } catch {
-    return { kind: 'retry', errorCode: 'source_error' };
+    outcome = { kind: 'retry', errorCode: 'source_error' };
   } finally {
     clearTimeout(timer);
   }
+
+  // Synchronous work can delay the timer until after the handler has settled.
+  if (outcome === timedOut || performance.now() >= deadline) {
+    abort.abort();
+    return timedOut;
+  }
+  return outcome;
 }
 
 function readSnapshot(value: unknown): SearchProfileSnapshot | undefined {

@@ -51,6 +51,7 @@ export function SearchProfileForm({
     try {
       const saved = await saveSearchProfile(userId, criteria, controller.signal);
       if (controller.signal.aborted) return;
+      scan.resetAfterSave();
       reset(searchProfileValues(saved));
       setProfileId(saved.id);
       setNotice('saved');

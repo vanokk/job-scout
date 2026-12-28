@@ -2,7 +2,6 @@ import {
   BadRequestException,
   ConflictException,
   Controller,
-  Header,
   HttpException,
   HttpStatus,
   Post,
@@ -19,7 +18,7 @@ import {
   ScanIdempotencyKeySchema,
   StartScanSchema,
 } from '@job-scout/shared';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 
 import { AuthService } from '../auth/auth.service';
 import { AuthError } from '../auth/auth.errors';
@@ -28,6 +27,11 @@ import { assertAllowedAuthOrigin } from '../auth/auth-request.guard';
 import { readSessionToken } from '../auth/session-cookie';
 import { retryLockConflict } from '../database/retry-transaction';
 import { SCAN_INTERVAL_SECONDS, ScanJobInsertConflict, ScanJobsService } from './scan-jobs.service';
+
+export function noStoreScanResponse(_request: Request, response: Response, next: NextFunction) {
+  response.setHeader('Cache-Control', 'no-store');
+  next();
+}
 
 @ApiTags('scan-jobs')
 @ApiCookieAuth('session')
@@ -42,7 +46,6 @@ export class ScanJobsController {
   ) {}
 
   @Post()
-  @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: 'Start a scan from a saved search profile' })
   @ApiBody({
     schema: {

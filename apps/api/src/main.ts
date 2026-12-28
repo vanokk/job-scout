@@ -5,10 +5,12 @@ import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 import { AppModule } from './app.module';
+import { noStoreScanResponse } from './scan-jobs/scan-jobs.controller';
 
 async function bootstrap(): Promise<void> {
   const port = Number(process.env.API_PORT ?? 3001);
   const app = await NestFactory.create(AppModule);
+  app.use('/scan-jobs', noStoreScanResponse);
   const openApiConfig = new DocumentBuilder()
     .setTitle('JobScout API')
     .setVersion('0.1.0')
