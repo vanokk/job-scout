@@ -1,6 +1,19 @@
+import { AuthUserSchema, SEARCH_PROFILE_OWNER_HEADER } from '@job-scout/shared';
 import { expect } from '@playwright/test';
 
 import { test } from './account-fixtures';
+
+const firstVacancy = {
+  id: '1',
+  title: 'Backend-разработчик',
+  url: 'https://example.test/vacancies/1',
+  company: null,
+  source: 'DOU',
+  publishedAt: null,
+  status: 'new',
+  note: null,
+  appliedAt: null,
+};
 
 test('browses vacancy pages, combines filters and retries a failed request', async ({
   authEmails: [email],
@@ -14,17 +27,6 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
   });
   expect(registration.status()).toBe(201);
 
-  const firstVacancy = {
-    id: '1',
-    title: 'Backend-разработчик',
-    url: 'https://example.test/vacancies/1',
-    company: null,
-    source: 'DOU',
-    publishedAt: null,
-    status: 'new',
-    note: null,
-    appliedAt: null,
-  };
   const lastVacancy = {
     ...firstVacancy,
     id: '2',
@@ -95,5 +97,91 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
       ),
     ).toBe(true);
     await results.screenshot({ path: testInfo.outputPath(`vacancies-${width}.png`) });
+  }
+});
+
+test('preserves the new account draft when a previous account save receives a late 409', async ({
+  authEmails: [email, otherEmail],
+  baseURL,
+  context,
+  page,
+}) => {
+  if (!baseURL) throw new Error('Playwright baseURL is missing');
+  const origin = new URL(baseURL).origin;
+  const credentials = { fullName: 'Демо JobScout', password: 'tracking-switch-demo-password' };
+  const otherRegistration = await page.request.post('/api/auth/register', {
+    headers: { origin },
+    data: { ...credentials, email: otherEmail },
+  });
+  expect(otherRegistration.status()).toBe(201);
+  const other = AuthUserSchema.parse((await otherRegistration.json()).user);
+  const otherCookies = await context.cookies();
+  const registration = await page.request.post('/api/auth/register', {
+    headers: { origin },
+    data: { ...credentials, email },
+  });
+  expect(registration.status()).toBe(201);
+
+  const otherVacancy = { ...firstVacancy, id: '2', title: 'Карточка нового аккаунта' };
+  await page.route('/api/search-results', (route) =>
+    route.fulfill({
+      json: {
+        isFixtureMode: false,
+        latestScan: null,
+        vacancies: [
+          route.request().headers()[SEARCH_PROFILE_OWNER_HEADER] === other.id
+            ? otherVacancy
+            : firstVacancy,
+        ],
+        hasNextPage: false,
+        sources: [],
+      },
+    }),
+  );
+  let releaseOldSave = () => {};
+  const canReleaseOldSave = new Promise<void>((resolve) => {
+    releaseOldSave = resolve;
+  });
+  const oldTrackingPath = '/api/search-results/1/tracking';
+  await page.route(oldTrackingPath, async (route) => {
+    await canReleaseOldSave;
+    await route.fulfill({ status: 409, json: { message: 'session_changed' } });
+  });
+
+  try {
+    await page.goto('/account');
+    const results = page.getByRole('region', { name: 'Вакансии' });
+    const edit = results.getByRole('button', { name: 'Статус и заметка' });
+    const note = results.getByRole('textbox', { name: 'Заметка' });
+    const save = results.getByRole('button', { name: 'Сохранить изменения' });
+    await edit.click();
+    await note.fill('Черновик первого аккаунта');
+    const oldRequest = page.waitForRequest((request) => request.url().endsWith(oldTrackingPath));
+    await save.click();
+    await oldRequest;
+
+    await context.addCookies(otherCookies);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
+    await expect(results.getByRole('link', { name: otherVacancy.title })).toBeVisible();
+    await edit.click();
+    await expect(note).toHaveValue('');
+    await note.fill('Черновик нового аккаунта');
+
+    const sessionChecks: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/auth/session')) sessionChecks.push(request.method());
+    });
+    const lateReply = page.waitForResponse((response) => response.url().endsWith(oldTrackingPath));
+    releaseOldSave();
+    expect((await lateReply).status()).toBe(409);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    await expect(note).toHaveValue('Черновик нового аккаунта');
+    await expect(save).toBeEnabled();
+    expect(sessionChecks).toEqual([]);
+  } finally {
+    releaseOldSave();
   }
 });

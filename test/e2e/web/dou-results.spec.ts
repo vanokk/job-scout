@@ -144,6 +144,7 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     const edit = card.getByRole('button', { name: 'Статус и заметка' });
     const vacancyStatus = card.getByRole('combobox', { name: 'Статус вакансии' });
     const note = card.getByRole('textbox', { name: 'Заметка' });
+    const saveButton = card.getByRole('button', { name: 'Сохранить изменения' });
     const noteText = 'Уточнить формат работы.\nСвязаться в пятницу.';
     const statusText = (label: string) =>
       card.getByText(label, { exact: true }).filter({ visible: true });
@@ -188,7 +189,7 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     await vacancyStatus.selectOption('applied');
     await note.fill(noteText);
     await page.route(trackingPath, (route) => route.fulfill({ status: 503 }), { times: 1 });
-    await card.getByRole('button', { name: 'Сохранить изменения' }).click();
+    await saveButton.click();
     await expect(card.getByRole('alert')).toContainText('Не удалось сохранить статус и заметку');
     await expect(vacancyStatus).toHaveValue('applied');
     await expect(note).toHaveValue(noteText);
@@ -214,6 +215,48 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     await expect(appliedAt).toContainText('UTC');
     await edit.click();
     await expect(note).toHaveValue(noteText);
+
+    await page.route(
+      trackingPath,
+      async (route) => {
+        const committed = await route.fetch();
+        expect(committed.status()).toBe(200);
+        expect(await committed.json()).toMatchObject({
+          status: 'interesting',
+          note: 'Промежуточная заметка',
+        });
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    await vacancyStatus.selectOption('interesting');
+    await note.fill('Промежуточная заметка');
+    await saveButton.click();
+    await expect(retry).toBeEnabled();
+    await vacancyStatus.selectOption('applied');
+    await note.fill(noteText);
+    await expect(saveButton).toBeEnabled();
+    const restoredResponse = page.waitForResponse((response) => trackingPath.test(response.url()));
+    await saveButton.click();
+    const restored = await restoredResponse;
+    expect(restored.status()).toBe(200);
+    expect(await restored.json()).toEqual(tracking);
+    await expect(card.getByRole('status')).toHaveText('Изменения сохранены.');
+
+    const finalNote = noteText + '\nПодготовить вопросы.';
+    await context.setOffline(true);
+    try {
+      await note.fill(finalNote);
+      await saveButton.click();
+      await expect(retry).toBeEnabled();
+      await expect(note).toHaveValue(finalNote);
+      await expect(note).toBeEditable();
+    } finally {
+      await context.setOffline(false);
+    }
+    await retry.click();
+    await expect(card.getByRole('status')).toHaveText('Изменения сохранены.');
+
     for (const width of [375, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
@@ -234,12 +277,12 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     await expect(card).toHaveCount(1);
     await expect(statusText('Отклик отправлен')).toBeVisible();
     await expect(appliedAt).toHaveAttribute('datetime', tracking.appliedAt);
-    await expect(note).toHaveValue(noteText);
+    await expect(note).toHaveValue(finalNote);
     const [[personal]] = await pool.execute<RowDataPacket[]>(
       'SELECT uv.note FROM user_vacancies uv JOIN users u ON u.id = uv.user_id WHERE u.email = ?',
       [email],
     );
-    expect(personal?.note).toBe(noteText);
+    expect(personal?.note).toBe(finalNote);
 
     await pool.execute(
       `UPDATE scan_jobs j JOIN users u ON u.id = j.user_id
@@ -264,7 +307,7 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     await expect(statusText('Отклик отправлен')).toBeVisible();
     await expect(appliedAt).toHaveAttribute('datetime', tracking.appliedAt);
     await edit.click();
-    await expect(note).toHaveValue(noteText);
+    await expect(note).toHaveValue(finalNote);
 
     let releaseSessionCheck = () => {};
     const canReleaseSessionCheck = new Promise<void>((resolve) => {

@@ -38,6 +38,7 @@ import { ScanJobsService } from '../../../apps/api/src/scan-jobs/scan-jobs.servi
 import { finishScanClaim, nextScanStep } from '../../../apps/api/src/scan-jobs/scan-queue';
 import { runScanPass } from '../../../apps/api/src/scan-jobs/scan-worker';
 import { ATTEMPT_TIMEOUT_MS } from '../../../apps/api/src/scan-jobs/scan-worker-policy';
+import { SearchResultsService } from '../../../apps/api/src/search-results/search-results.service';
 
 const origin = 'http://127.0.0.1:3100';
 const criteria = {
@@ -766,6 +767,58 @@ test('saves concurrent partial updates and keeps the first application time thro
     [hash, owner.id],
   );
   expect(stored).toEqual({ status: 'applied', note: null, applied_at: new Date(first.appliedAt) });
+});
+
+test('rolls back tracking writes before returning an error or retrying a lock timeout', async () => {
+  const owner = await register();
+  await addTrackingFixture(owner.id);
+  const [vacancy] = (await searchResults(owner)).vacancies;
+  if (!vacancy) throw new Error('Expected personal vacancy');
+  const { id } = vacancy;
+  const previous = await saveTracking(owner, id, { status: 'interesting', note: 'Previous note' });
+  const update = { status: 'applied', note: 'Updated note' };
+  const service = app.get(SearchResultsService);
+  const updateTrackingInTransaction = service.updateTracking.bind(service);
+  const failure = vi.spyOn(service, 'updateTracking').mockImplementationOnce(async (...args) => {
+    expect(await updateTrackingInTransaction(...args)).toMatchObject({
+      ...update,
+      appliedAt: expect.any(String),
+    });
+    throw new Error('Failure before tracking commit');
+  });
+
+  try {
+    expect((await updateTracking(owner, id, update)).status).toBe(500);
+    expect(await searchResults(owner)).toMatchObject({ vacancies: [previous] });
+
+    failure
+      .mockImplementationOnce(async (...args) => {
+        await updateTrackingInTransaction(...args);
+        throw Object.assign(new Error('Lock wait timeout before tracking commit'), {
+          code: 'ER_LOCK_WAIT_TIMEOUT',
+        });
+      })
+      .mockImplementationOnce(async (...args) => {
+        const [connection, userId, vacancyId] = args;
+        const [[row]] = await connection.execute<RowDataPacket[]>(
+          'SELECT status, note, applied_at FROM user_vacancies WHERE id = ? AND user_id = ?',
+          [vacancyId, userId],
+        );
+        expect(row).toEqual({
+          status: previous.status,
+          note: previous.note,
+          applied_at: previous.appliedAt,
+        });
+        return updateTrackingInTransaction(...args);
+      });
+
+    const saved = await saveTracking(owner, id, update);
+    expect(failure).toHaveBeenCalledTimes(3);
+    expect(saved).toMatchObject({ ...update, appliedAt: expect.any(String) });
+    expect(await searchResults(owner)).toMatchObject({ vacancies: [saved] });
+  } finally {
+    failure.mockRestore();
+  }
 });
 
 async function addTrackingFixture(...ownerIds: string[]) {

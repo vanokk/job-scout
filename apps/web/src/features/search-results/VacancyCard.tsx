@@ -46,13 +46,15 @@ export function VacancyCard({
   const [isEditing, setIsEditing] = useState(false);
   const [draftStatus, setDraftStatus] = useState<VacancyStatus>();
   const [draftNote, setDraftNote] = useState<string>();
+  const [unconfirmed, setUnconfirmed] = useState({ status: false, note: false });
   const status = draftStatus ?? vacancy.status;
   const note = draftNote ?? vacancy.note ?? '';
-  const statusChanged = status !== vacancy.status;
-  const noteChanged = note !== (vacancy.note ?? '');
+  const shouldSaveStatus = unconfirmed.status || status !== vacancy.status;
+  const shouldSaveNote = unconfirmed.note || note !== (vacancy.note ?? '');
 
   const save = useMutation({
     mutationFn: (update: VacancyTrackingUpdate) => saveVacancyTracking(userId, vacancy.id, update),
+    networkMode: 'always',
     onSuccess: async (tracking) => {
       const ownerResults = { queryKey: searchResultsKey(userId) };
       // Discard any result read before the write committed.
@@ -69,28 +71,37 @@ export function VacancyCard({
       );
       setDraftStatus(undefined);
       setDraftNote(undefined);
+      setUnconfirmed({ status: false, note: false });
       void queryClient.invalidateQueries(ownerResults);
     },
-    onError: (error) => {
-      if (error instanceof SessionChanged) onSessionChanged();
+    onError: (error, update) => {
+      if (error instanceof SessionChanged) return;
+      // The write may have committed even if the client did not receive a response.
+      setUnconfirmed((current) => ({
+        status: current.status || update.status !== undefined,
+        note: current.note || update.note !== undefined,
+      }));
     },
   });
 
   if (!isSessionVerified) return null;
 
   const hasError = save.isError && !(save.error instanceof SessionChanged);
-  const canSave = !save.isPending && (hasError || statusChanged || noteChanged);
+  const canSave = !save.isPending && (shouldSaveStatus || shouldSaveNote);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSave) return;
     save.mutate(
-      hasError && save.variables
-        ? save.variables
-        : {
-            status: statusChanged ? status : undefined,
-            note: noteChanged ? note : undefined,
-          },
+      {
+        status: shouldSaveStatus ? status : undefined,
+        note: shouldSaveNote ? note : undefined,
+      },
+      {
+        onError: (error) => {
+          if (error instanceof SessionChanged) onSessionChanged();
+        },
+      },
     );
   }
 
