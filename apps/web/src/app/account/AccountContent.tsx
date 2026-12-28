@@ -39,7 +39,11 @@ function AccountSearch({
         onSessionChanged={onSessionChanged}
         isSessionVerified={isSessionVerified}
       />
-      {isSessionVerified && <SearchResults userId={userId} onSessionChanged={onSessionChanged} />}
+      <SearchResults
+        userId={userId}
+        onSessionChanged={onSessionChanged}
+        isSessionVerified={isSessionVerified}
+      />
     </QueryClientProvider>
   );
 }

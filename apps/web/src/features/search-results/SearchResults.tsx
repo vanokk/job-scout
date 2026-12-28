@@ -1,11 +1,7 @@
 'use client';
 
 import { SearchResultsQuerySchema } from '@job-scout/shared';
-import type {
-  SearchResults as SearchResultsData,
-  SearchResultsQuery,
-  VacancyResult,
-} from '@job-scout/shared';
+import type { SearchResults as SearchResultsData, SearchResultsQuery } from '@job-scout/shared';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import { useEffect } from 'react';
@@ -14,6 +10,7 @@ import { buttonClass, inputClass } from '../../components/ui/form-styles';
 import { searchResultsKey } from '../../lib/search-results-query-key';
 import { SessionChanged } from '../../lib/session-changed';
 import { fetchSearchResults, searchResultsParams } from './search-results-client';
+import { VacancyCard, vacancyStatuses } from './VacancyCard';
 
 const scanMessages = {
   queued: 'Поиск поставлен в очередь.',
@@ -23,22 +20,14 @@ const scanMessages = {
   failed: 'Поиск завершился с ошибкой.',
 };
 
-const vacancyStatuses = {
-  new: 'Новая',
-  interesting: 'Интересно',
-  applied: 'Отклик отправлен',
-  rejected: 'Отклонена',
-  archived: 'В архиве',
-};
-
-const dateFormat = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeZone: 'UTC' });
-
 export function SearchResults({
   userId,
   onSessionChanged,
+  isSessionVerified,
 }: {
   userId: string;
   onSessionChanged: () => void;
+  isSessionVerified: boolean;
 }) {
   const searchParams = useSearchParams();
   const parsed = SearchResultsQuerySchema.safeParse({
@@ -51,6 +40,7 @@ export function SearchResults({
   const { data, error, isPending, isPlaceholderData, refetch } = useQuery({
     queryKey: [...searchResultsKey(userId), query],
     queryFn: ({ signal }) => fetchSearchResults(userId, query, signal),
+    enabled: isSessionVerified,
     placeholderData: keepPreviousData,
     refetchOnWindowFocus: false,
     refetchInterval: ({ state }) => {
@@ -73,13 +63,14 @@ export function SearchResults({
     window.history.pushState(null, '', url);
   }
 
-  const sources = data?.sources ?? [];
+  const sources = isSessionVerified ? (data?.sources ?? []) : [];
   const canGoForward = !isPlaceholderData && data?.hasNextPage === true;
 
   return (
     <section
       aria-labelledby="search-results-title"
       className="space-y-4 border-t border-slate-200 pt-5"
+      hidden={!isSessionVerified}
     >
       <h2 id="search-results-title" className="text-lg font-semibold">
         Вакансии
@@ -126,8 +117,10 @@ export function SearchResults({
           </select>
         </label>
       </div>
-      {(isPending || isPlaceholderData) && <p role="status">Загружаем вакансии…</p>}
-      {error && (
+      {isSessionVerified && (isPending || isPlaceholderData) && (
+        <p role="status">Загружаем вакансии…</p>
+      )}
+      {isSessionVerified && error && (
         <div className="space-y-2">
           <p role="alert" className="text-red-800">
             Не удалось загрузить результаты поиска.
@@ -137,16 +130,24 @@ export function SearchResults({
           </button>
         </div>
       )}
-      {data && (
+      {isSessionVerified && data && (
         <>
           {data.isFixtureMode && (
             <p className="text-sm text-slate-600">Локальные тестовые данные DOU.</p>
           )}
           {data.latestScan && <ScanNotice scan={data.latestScan} />}
-          {!isPlaceholderData && <ResultList data={data} query={query} />}
         </>
       )}
-      {(query.page > 1 || data?.hasNextPage) && (
+      {data && !isPlaceholderData && (
+        <ResultList
+          data={data}
+          query={query}
+          userId={userId}
+          onSessionChanged={onSessionChanged}
+          isSessionVerified={isSessionVerified}
+        />
+      )}
+      {isSessionVerified && (query.page > 1 || data?.hasNextPage) && (
         <nav aria-label="Страницы вакансий" className="flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -175,8 +176,22 @@ export function SearchResults({
   );
 }
 
-function ResultList({ data, query }: { data: SearchResultsData; query: SearchResultsQuery }) {
-  if (data.vacancies.length === 0) {
+function ResultList({
+  data,
+  query,
+  userId,
+  onSessionChanged,
+  isSessionVerified,
+}: {
+  data: SearchResultsData;
+  query: SearchResultsQuery;
+  userId: string;
+  onSessionChanged: () => void;
+  isSessionVerified: boolean;
+}) {
+  const vacancies = data.vacancies.filter(({ status }) => !query.status || query.status === status);
+  if (vacancies.length === 0) {
+    if (!isSessionVerified) return null;
     if (query.page > 1) return <p>На этой странице нет вакансий.</p>;
     if (query.status || query.source) return <p>По выбранным фильтрам вакансий нет.</p>;
     if (!data.latestScan) return <p>Запустите поиск из сохранённого профиля.</p>;
@@ -185,8 +200,14 @@ function ResultList({ data, query }: { data: SearchResultsData; query: SearchRes
 
   return (
     <ul className="space-y-3">
-      {data.vacancies.map((vacancy) => (
-        <VacancyItem key={vacancy.id} vacancy={vacancy} />
+      {vacancies.map((vacancy) => (
+        <VacancyCard
+          key={vacancy.id}
+          vacancy={vacancy}
+          userId={userId}
+          onSessionChanged={onSessionChanged}
+          isSessionVerified={isSessionVerified}
+        />
       ))}
     </ul>
   );
@@ -209,30 +230,5 @@ function ScanNotice({ scan }: { scan: NonNullable<SearchResultsData['latestScan'
       {scanMessages[scan.status]}
       {scan.status === 'completed' && scan.matchedCount === 0 && ' Совпадений нет.'}
     </p>
-  );
-}
-
-function VacancyItem({ vacancy }: { vacancy: VacancyResult }) {
-  return (
-    <li className="space-y-1 rounded-xl border border-slate-200 p-4">
-      <a
-        href={vacancy.url}
-        className="block break-words font-medium text-sky-800 underline"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        {vacancy.title}
-      </a>
-      {vacancy.company && <p className="break-words text-sm text-slate-700">{vacancy.company}</p>}
-      <p className="flex flex-wrap gap-x-3 text-sm text-slate-700">
-        <span>{vacancy.source}</span>
-        {vacancy.publishedAt && (
-          <time dateTime={vacancy.publishedAt}>
-            {dateFormat.format(new Date(vacancy.publishedAt))}
-          </time>
-        )}
-        <span>{vacancyStatuses[vacancy.status]}</span>
-      </p>
-    </li>
   );
 }

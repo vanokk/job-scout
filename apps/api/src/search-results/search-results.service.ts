@@ -1,12 +1,21 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { SEARCH_RESULTS_PAGE_SIZE, ScanErrorCodeSchema } from '@job-scout/shared';
-import type { ScanJob, SearchResults, SearchResultsQuery, VacancyResult } from '@job-scout/shared';
+import type {
+  ScanJob,
+  SearchResults,
+  SearchResultsQuery,
+  VacancyResult,
+  VacancyTracking,
+  VacancyTrackingUpdate,
+} from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import { isDouFixtureMode } from '../rss/rss-mode';
 
-type VacancyRow = RowDataPacket &
-  Omit<VacancyResult, 'publishedAt'> & {
+type VacancyTrackingRow = RowDataPacket &
+  Omit<VacancyTracking, 'appliedAt'> & { appliedAt: Date | null };
+type VacancyRow = VacancyTrackingRow &
+  Omit<VacancyResult, keyof VacancyTracking | 'publishedAt'> & {
     publishedAt: Date | null;
   };
 type SourceRow = RowDataPacket & SearchResults['sources'][number];
@@ -31,7 +40,8 @@ export class SearchResultsService {
     }
 
     const [rows] = await connection.execute<VacancyRow[]>(
-      `SELECT uv.id, uv.status, v.title, v.original_url AS url, v.company_name AS company,
+      `SELECT uv.id, uv.status, uv.note, uv.applied_at AS appliedAt,
+         v.title, v.original_url AS url, v.company_name AS company,
          v.published_at AS publishedAt, s.name AS source
        FROM user_vacancies uv JOIN vacancies v ON v.id = uv.vacancy_id
        JOIN sources s ON s.id = v.source_id
@@ -52,18 +62,40 @@ export class SearchResultsService {
       latestScan: await this.readLatestScan(connection, userId),
       hasNextPage: rows.length > SEARCH_RESULTS_PAGE_SIZE,
       sources,
-      vacancies: rows
-        .slice(0, SEARCH_RESULTS_PAGE_SIZE)
-        .map(({ id, status, title, url, company, publishedAt, source }) => ({
-          id,
-          status,
-          title,
-          url,
-          company,
-          source,
-          publishedAt: publishedAt?.toISOString() ?? null,
-        })),
+      vacancies: rows.slice(0, SEARCH_RESULTS_PAGE_SIZE).map((row) => ({
+        ...serializeTracking(row),
+        title: row.title,
+        url: row.url,
+        company: row.company,
+        source: row.source,
+        publishedAt: row.publishedAt?.toISOString() ?? null,
+      })),
     };
+  }
+
+  async updateTracking(
+    connection: PoolConnection,
+    userId: string,
+    vacancyId: string,
+    { status, note }: VacancyTrackingUpdate,
+  ): Promise<VacancyTracking> {
+    const ownerFilter = 'id = CAST(? AS UNSIGNED) AND user_id = ?';
+    await connection.execute(
+      `UPDATE user_vacancies
+       SET status = COALESCE(?, status),
+           note = CASE WHEN ? THEN ? ELSE note END,
+           applied_at = CASE WHEN ? = 'applied' THEN COALESCE(applied_at, UTC_TIMESTAMP(3))
+                             ELSE applied_at END
+       WHERE ${ownerFilter}`,
+      [status ?? null, note !== undefined, note ?? null, status ?? null, vacancyId, userId],
+    );
+    const [[row]] = await connection.execute<VacancyTrackingRow[]>(
+      `SELECT id, status, note, applied_at AS appliedAt FROM user_vacancies WHERE ${ownerFilter}`,
+      [vacancyId, userId],
+    );
+    // A repeat may leave the row unchanged. Existence is independent of the update count.
+    if (!row) throw new NotFoundException('vacancy_not_found');
+    return serializeTracking(row);
   }
 
   private async readLatestScan(connection: PoolConnection, userId: string) {
@@ -84,4 +116,8 @@ export class SearchResultsService {
       errorCode: ScanErrorCodeSchema.safeParse(error).data ?? null,
     };
   }
+}
+
+function serializeTracking({ id, status, note, appliedAt }: VacancyTrackingRow): VacancyTracking {
+  return { id, status, note, appliedAt: appliedAt?.toISOString() ?? null };
 }

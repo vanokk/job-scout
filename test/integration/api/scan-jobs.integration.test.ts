@@ -8,6 +8,7 @@ import {
   SearchProfileResponseSchema,
   SearchResultsSchema,
   StartScanResponseSchema,
+  VacancyTrackingSchema,
 } from '@job-scout/shared';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
@@ -37,6 +38,7 @@ import { ScanJobsService } from '../../../apps/api/src/scan-jobs/scan-jobs.servi
 import { finishScanClaim, nextScanStep } from '../../../apps/api/src/scan-jobs/scan-queue';
 import { runScanPass } from '../../../apps/api/src/scan-jobs/scan-worker';
 import { ATTEMPT_TIMEOUT_MS } from '../../../apps/api/src/scan-jobs/scan-worker-policy';
+import { SearchResultsService } from '../../../apps/api/src/search-results/search-results.service';
 
 const origin = 'http://127.0.0.1:3100';
 const criteria = {
@@ -654,6 +656,202 @@ test.each(['page=0', 'page=1.5', 'page=9999999999999999999', 'page=1&page=2', 's
   },
 );
 
+test('rejects unauthenticated, foreign and invalid vacancy tracking writes', async () => {
+  const owner = await register();
+  const other = await register();
+  const hash = await addTrackingFixture(owner.id, other.id);
+  const [vacancy] = (await searchResults(owner)).vacancies;
+  expect(vacancy).toMatchObject({ status: 'new', note: null, appliedAt: null });
+  if (!vacancy) throw new Error('Expected personal vacancy');
+  const id = vacancy.id;
+  const update = { status: 'applied', note: 'Private note' };
+
+  const deniedRequests: {
+    session?: Session;
+    id: string;
+    update: object;
+    headers?: Record<string, string>;
+    status: number;
+  }[] = [
+    { session: undefined, id, update, status: 401 },
+    { session: other, id, update, status: 404 },
+    { session: owner, id: '18446744073709551615', update, status: 404 },
+    { session: owner, id: '18446744073709551616', update, status: 400 },
+    {
+      session: owner,
+      id,
+      update: { ...update, appliedAt: '2026-01-02T03:04:05.001Z' },
+      status: 400,
+    },
+    { session: owner, id, update: {}, status: 400 },
+    { session: owner, id, update, headers: { [SEARCH_PROFILE_OWNER_HEADER]: '' }, status: 409 },
+    {
+      session: other,
+      id,
+      update,
+      headers: { [SEARCH_PROFILE_OWNER_HEADER]: owner.id },
+      status: 409,
+    },
+    { session: owner, id, update, headers: { Origin: '' }, status: 403 },
+    { session: owner, id, update, headers: { Origin: 'https://other.example.test' }, status: 403 },
+    { session: owner, id, update, headers: { 'Content-Type': 'text/plain' }, status: 415 },
+  ];
+  for (const request of deniedRequests) {
+    const response = await updateTracking(
+      request.session,
+      request.id,
+      request.update,
+      request.headers,
+    );
+    expect(response.status).toBe(request.status);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    if (response.status === 404) {
+      expect(await response.json()).toMatchObject({ message: 'vacancy_not_found' });
+    }
+  }
+
+  const [rows] = await pool.execute<RowDataPacket[]>(
+    `SELECT uv.status, uv.note, uv.applied_at
+     FROM user_vacancies uv JOIN vacancies v ON v.id = uv.vacancy_id WHERE v.url_hash = ?`,
+    [hash],
+  );
+  expect(rows).toEqual([
+    { status: 'new', note: null, applied_at: null },
+    { status: 'new', note: null, applied_at: null },
+  ]);
+});
+
+test('saves concurrent partial updates and keeps the first application time through repeats and other statuses', async () => {
+  const owner = await register();
+  const other = await register();
+  const hash = await addTrackingFixture(owner.id, other.id);
+  const [vacancy] = (await searchResults(owner)).vacancies;
+  if (!vacancy) throw new Error('Expected personal vacancy');
+  const { id } = vacancy;
+
+  const note = '  Контакт установлен.\nПроверить вакансию 🗓️ ';
+  const [[before]] = await pool.query<(RowDataPacket & { utc: Date })[]>(
+    'SELECT UTC_TIMESTAMP(3) AS utc',
+  );
+  if (!before) throw new Error('Expected database timestamp');
+  const [first, second, noteSave] = await Promise.all([
+    saveTracking(owner, id, { status: 'applied' }),
+    saveTracking(owner, id, { status: 'applied' }),
+    saveTracking(owner, id, { note }),
+  ]);
+  expect(first).toMatchObject({ id, status: 'applied' });
+  expect(first.appliedAt).not.toBeNull();
+  expect(second.appliedAt).toBe(first.appliedAt);
+  expect(noteSave.note).toBe(note);
+  const [[after]] = await pool.query<(RowDataPacket & { utc: Date })[]>(
+    'SELECT UTC_TIMESTAMP(3) AS utc',
+  );
+  if (!after || !first.appliedAt) throw new Error('Expected application timestamp');
+  expect(Date.parse(first.appliedAt)).toBeGreaterThanOrEqual(before.utc.getTime());
+  expect(Date.parse(first.appliedAt)).toBeLessThanOrEqual(after.utc.getTime());
+  const applied = { id, status: 'applied', note, appliedAt: first.appliedAt };
+  expect(await searchResults(owner, '?status=applied')).toMatchObject({ vacancies: [applied] });
+  expect(await searchResults(owner, '?status=new')).toMatchObject({ vacancies: [] });
+  expect(await searchResults(other)).toMatchObject({
+    vacancies: [{ status: 'new', note: null, appliedAt: null }],
+  });
+
+  for (const status of ['rejected', 'archived', 'new', 'interesting', 'applied', 'applied']) {
+    expect(await saveTracking(owner, id, { status })).toEqual({ ...applied, status });
+  }
+  expect(await saveTracking(owner, id, { note: ' \n' })).toEqual({ ...applied, note: null });
+  const [[stored]] = await pool.execute<RowDataPacket[]>(
+    `SELECT uv.status, uv.note, uv.applied_at
+     FROM user_vacancies uv JOIN vacancies v ON v.id = uv.vacancy_id
+     WHERE v.url_hash = ? AND uv.user_id = ?`,
+    [hash, owner.id],
+  );
+  expect(stored).toEqual({ status: 'applied', note: null, applied_at: new Date(first.appliedAt) });
+});
+
+test('rolls back tracking writes before returning an error or retrying a lock timeout', async () => {
+  const owner = await register();
+  await addTrackingFixture(owner.id);
+  const [vacancy] = (await searchResults(owner)).vacancies;
+  if (!vacancy) throw new Error('Expected personal vacancy');
+  const { id } = vacancy;
+  const previous = await saveTracking(owner, id, { status: 'interesting', note: 'Previous note' });
+  const update = { status: 'applied', note: 'Updated note' };
+  const service = app.get(SearchResultsService);
+  const updateTrackingInTransaction = service.updateTracking.bind(service);
+  const failure = vi.spyOn(service, 'updateTracking').mockImplementationOnce(async (...args) => {
+    expect(await updateTrackingInTransaction(...args)).toMatchObject({
+      ...update,
+      appliedAt: expect.any(String),
+    });
+    throw new Error('Failure before tracking commit');
+  });
+
+  try {
+    expect((await updateTracking(owner, id, update)).status).toBe(500);
+    expect(await searchResults(owner)).toMatchObject({ vacancies: [previous] });
+
+    failure
+      .mockImplementationOnce(async (...args) => {
+        await updateTrackingInTransaction(...args);
+        throw Object.assign(new Error('Lock wait timeout before tracking commit'), {
+          code: 'ER_LOCK_WAIT_TIMEOUT',
+        });
+      })
+      .mockImplementationOnce(async (...args) => {
+        const [connection, userId, vacancyId] = args;
+        const [[row]] = await connection.execute<RowDataPacket[]>(
+          'SELECT status, note, applied_at FROM user_vacancies WHERE id = ? AND user_id = ?',
+          [vacancyId, userId],
+        );
+        expect(row).toEqual({
+          status: previous.status,
+          note: previous.note,
+          applied_at: previous.appliedAt,
+        });
+        return updateTrackingInTransaction(...args);
+      });
+
+    const saved = await saveTracking(owner, id, update);
+    expect(failure).toHaveBeenCalledTimes(3);
+    expect(saved).toMatchObject({ ...update, appliedAt: expect.any(String) });
+    expect(await searchResults(owner)).toMatchObject({ vacancies: [saved] });
+  } finally {
+    failure.mockRestore();
+  }
+});
+
+async function addTrackingFixture(...ownerIds: string[]) {
+  const hash = await insertVacancy(await createSource(false), 'Shared vacancy');
+  for (const userId of ownerIds) {
+    await pool.execute(
+      'INSERT INTO user_vacancies (user_id, vacancy_id) SELECT ?, id FROM vacancies WHERE url_hash = ?',
+      [userId, hash],
+    );
+  }
+  return hash;
+}
+
+function updateTracking(
+  session: Session | undefined,
+  id: string,
+  update: object,
+  headers?: Record<string, string>,
+) {
+  return fetch(`${base}/search-results/${id}/tracking`, {
+    method: 'PATCH',
+    headers: { ...sessionHeaders(session), ...headers },
+    body: JSON.stringify(update),
+  });
+}
+
+async function saveTracking(session: Session, id: string, update: object) {
+  const response = await updateTracking(session, id, update);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  return VacancyTrackingSchema.parse(await response.json());
+}
+
 test('imports three DOU items, shares one cache, and preserves personal match fields across scans', async () => {
   const fixture = await prepareDouFixture();
   const owner = await register();
@@ -688,10 +886,10 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
   expect(unauthenticated.status).toBe(401);
   expect(unauthenticated.headers.get('cache-control')).toBe('no-store');
 
-  await pool.execute(
-    "UPDATE user_vacancies SET status = 'applied', note = 'keep this', applied_at = '2026-01-02 03:04:05.001' WHERE user_id = ?",
-    [owner.id],
-  );
+  const [vacancy] = results.vacancies;
+  if (!vacancy) throw new Error('Expected the matching DOU vacancy');
+  const tracked = await saveTracking(owner, vacancy.id, { status: 'applied', note: 'keep this' });
+  if (!tracked.appliedAt) throw new Error('Expected the first application date');
   const firstSeen = await observedAt(job.id);
   const originalFetch = (await fixtureSource()).last_fetched_at;
   const cacheStamp = (await stat(join(fixture.paths.cache, CACHE_FILE))).mtimeMs;
@@ -715,7 +913,7 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
     [owner.id],
   );
   expect(personal).toEqual([
-    { status: 'applied', note: 'keep this', applied_at: new Date('2026-01-02T03:04:05.001Z') },
+    { status: 'applied', note: 'keep this', applied_at: new Date(tracked.appliedAt) },
   ]);
 
   const otherJob = await startDouJob(other);

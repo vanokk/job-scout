@@ -47,13 +47,21 @@ export type { ScanJob } from './scan-job';
 export { normalizeVacancyUrl } from './normalize-vacancy-url';
 export {
   SEARCH_RESULTS_PAGE_SIZE,
+  VACANCY_NOTE_MAX_LENGTH,
   ScanErrorCodeSchema,
   SearchResultsQuerySchema,
   SearchResultsSchema,
+  VacancyIdSchema,
+  VacancyStatusSchema,
+  VacancyTrackingSchema,
+  VacancyTrackingUpdateSchema,
 } from './search-results';
 export type {
   ScanErrorCode,
   SearchResults,
   SearchResultsQuery,
   VacancyResult,
+  VacancyStatus,
+  VacancyTracking,
+  VacancyTrackingUpdate,
 } from './search-results';
