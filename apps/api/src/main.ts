@@ -13,7 +13,7 @@ async function bootstrap(): Promise<void> {
     .setTitle('JobScout API')
     .setVersion('0.1.0')
     .setDescription(
-      'Auth POST and search profile PUT requests require Origin to match the configured AUTH_ALLOWED_ORIGIN.',
+      'Auth POST, search profile PUT and scan job POST requests require Origin to match AUTH_ALLOWED_ORIGIN.',
     )
     .addCookieAuth('job_scout_session', { type: 'apiKey', in: 'cookie' }, 'session')
     .build();

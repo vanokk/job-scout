@@ -35,3 +35,11 @@ export {
   SearchTermListSchema,
 } from './search-profile';
 export type { SearchCriteria, SearchProfile, SearchProfileSnapshot } from './search-profile';
+
+export {
+  SCAN_IDEMPOTENCY_HEADER,
+  ScanIdempotencyKeySchema,
+  StartScanSchema,
+  StartScanResponseSchema,
+} from './scan-job';
+export type { ScanJob } from './scan-job';

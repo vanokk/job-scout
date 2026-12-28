@@ -8,9 +8,23 @@ import { LocalEmailController } from './auth/local-email.controller';
 import { DatabaseService } from './database/database.service';
 import { SearchProfileController } from './search-profile/search-profile.controller';
 import { SearchProfileService } from './search-profile/search-profile.service';
+import { ScanJobsController } from './scan-jobs/scan-jobs.controller';
+import { ScanJobsService } from './scan-jobs/scan-jobs.service';
 
 @Module({
-  controllers: [HealthController, AuthController, LocalEmailController, SearchProfileController],
-  providers: [DatabaseService, AuthService, LocalEmailAdapter, SearchProfileService],
+  controllers: [
+    HealthController,
+    AuthController,
+    LocalEmailController,
+    SearchProfileController,
+    ScanJobsController,
+  ],
+  providers: [
+    DatabaseService,
+    AuthService,
+    LocalEmailAdapter,
+    SearchProfileService,
+    ScanJobsService,
+  ],
 })
 export class AppModule {}

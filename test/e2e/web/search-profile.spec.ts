@@ -1,10 +1,12 @@
 import { expect } from '@playwright/test';
 import type { BrowserContext } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
-import { test } from './account-fixtures';
+import { createTestPool, test } from './account-fixtures';
 
 const profileRoute = '/api/search-profile';
 const sessionRoute = '/api/auth/session';
+const scanRoute = '/api/scan-jobs';
 const password = 'search-profile-e2e-password';
 
 test('loads, validates and saves the profile using the keyboard and retries a failed save', async ({
@@ -128,6 +130,101 @@ test('drops private fields on account changes and prevents saves from a stale ac
   await page.bringToFront();
   await expect(page.getByText(secondEmail, { exact: true })).toBeVisible();
   await expect(role).toHaveValue('');
+});
+
+test('starts from saved criteria, retries a lost reply and keeps the unsaved draft', async ({
+  page,
+  context,
+  baseURL,
+  authEmails: [email, otherEmail],
+}, testInfo) => {
+  const origin = requireOrigin(baseURL);
+  await register(context, origin, otherEmail);
+  const otherCookies = await context.cookies();
+  await register(context, origin, email);
+  await page.goto('/account');
+  await page.setViewportSize({ width: 375, height: 812 });
+
+  const role = page.getByRole('textbox', { name: 'Роль' });
+  const save = page.getByRole('button', { name: 'Сохранить профиль' });
+  const start = page.getByRole('button', { name: 'Найти' });
+  await expect(start).toBeDisabled();
+  await role.fill('Backend');
+  await save.click();
+  await expect(start).toBeEnabled();
+  await role.fill('Unsaved role');
+  await expect(start).toHaveAccessibleDescription(
+    'Поиск использует последнюю сохранённую версию профиля.',
+  );
+  await save.focus();
+  await save.press('Tab');
+  await expect(start).toBeFocused();
+  await start.press('Enter');
+  await expect(
+    page.getByText('Для сохранённого профиля пока нет доступных источников.'),
+  ).toBeVisible();
+  await expect(role).toHaveValue('Unsaved role');
+  await page.screenshot({ path: testInfo.outputPath('scan-unavailable.png'), fullPage: true });
+
+  const pool = createTestPool();
+  const source = `e2e-${randomUUID().slice(0, 20)}`;
+  try {
+    await pool.execute(
+      'INSERT INTO sources (code, name, base_url, enabled, min_interval_seconds) VALUES (?, ?, ?, TRUE, 1)',
+      [source, source, 'https://example.test'],
+    );
+    await pool.execute(
+      'UPDATE search_profiles p JOIN users u ON u.id = p.user_id SET p.enabled_sources = JSON_ARRAY(?) WHERE u.email = ?',
+      [source, email],
+    );
+    let firstKey: string | undefined;
+    await page.route(scanRoute, async (route) => {
+      firstKey = route.request().headers()['idempotency-key'];
+      const accepted = await route.fetch();
+      expect(accepted.status()).toBe(201);
+      await route.fulfill({ status: 503 });
+    });
+    await start.click();
+    await expect(
+      page.getByText('Не удалось подтвердить запуск. Попробуйте ещё раз.'),
+    ).toBeVisible();
+    await expect(role).toHaveValue('Unsaved role');
+    await page.unroute(scanRoute);
+    const retried = page.waitForResponse((response) => response.url().endsWith(scanRoute));
+    await start.click();
+    const replay = await retried;
+    expect(replay.status()).toBe(200);
+    expect(firstKey).toMatch(/^[a-f0-9-]{36}$/);
+    expect(replay.request().headers()['idempotency-key']).toBe(firstKey);
+    await expect(page.getByText('Поиск поставлен в очередь.')).toBeVisible();
+    await expect(role).toHaveValue('Unsaved role');
+    for (const width of [375, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    }
+    await page.screenshot({ path: testInfo.outputPath('scan-queued.png'), fullPage: true });
+
+    await context.addCookies(otherCookies);
+    const changed = page.waitForResponse((response) => response.url().endsWith(scanRoute));
+    await start.click();
+    expect((await changed).status()).toBe(409);
+    await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
+    await expect(role).toHaveValue('');
+    await expect(start).toBeDisabled();
+    await expect(page.getByText('Поиск поставлен в очередь.')).toHaveCount(0);
+  } finally {
+    try {
+      await pool.execute(
+        'DELETE j FROM scan_jobs j JOIN users u ON u.id = j.user_id WHERE u.email IN (?, ?)',
+        [email, otherEmail],
+      );
+      await pool.execute('DELETE FROM sources WHERE code = ?', [source]);
+    } finally {
+      await pool.end();
+    }
+  }
 });
 
 function requireOrigin(baseURL: string | undefined) {

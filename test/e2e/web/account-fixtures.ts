@@ -26,7 +26,7 @@ export const test = base.extend<{ authEmails: [string, string] }>({
   },
 });
 
-function createTestPool() {
+export function createTestPool() {
   const { DB_TEST_HOST, DB_TEST_PORT, DB_TEST_USER, DB_TEST_PASSWORD, DB_TEST_DATABASE } =
     process.env;
   const port = Number(DB_TEST_PORT);
