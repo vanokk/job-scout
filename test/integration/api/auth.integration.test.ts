@@ -81,6 +81,7 @@ describe('email/password authentication API', () => {
       '/scan-jobs',
       '/search-profile',
       '/search-results',
+      '/search-results/{vacancyId}/tracking',
     ]);
     expect(openApi.components?.securitySchemes).toHaveProperty('session');
   });

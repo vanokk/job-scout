@@ -19,7 +19,42 @@ export const SCAN_ERROR_CODES = [
 export const ScanErrorCodeSchema = z.enum(SCAN_ERROR_CODES);
 export type ScanErrorCode = z.infer<typeof ScanErrorCodeSchema>;
 
-const VacancyStatusSchema = z.enum(['new', 'interesting', 'applied', 'rejected', 'archived']);
+export const VACANCY_NOTE_MAX_LENGTH = 2000;
+const MAX_UNSIGNED_BIGINT = '18446744073709551615';
+
+export const VacancyStatusSchema = z.enum([
+  'new',
+  'interesting',
+  'applied',
+  'rejected',
+  'archived',
+]);
+export const VacancyIdSchema = SearchProfileSchema.shape.id.refine(
+  (id) => id.length < MAX_UNSIGNED_BIGINT.length || id <= MAX_UNSIGNED_BIGINT,
+);
+export const VacancyTrackingUpdateSchema = z
+  .strictObject({
+    status: VacancyStatusSchema.optional(),
+    note: z
+      .string()
+      .refine((note) => note.length <= VACANCY_NOTE_MAX_LENGTH)
+      .transform((note) => (note.trim() ? note : null))
+      .nullable()
+      .optional(),
+  })
+  .refine(({ status, note }) => status !== undefined || note !== undefined);
+
+export const VacancyTrackingSchema = z.strictObject({
+  id: VacancyIdSchema,
+  status: VacancyStatusSchema,
+  note: z.string().nullable(),
+  appliedAt: z.iso.datetime().nullable(),
+});
+
+export type VacancyStatus = z.infer<typeof VacancyStatusSchema>;
+export type VacancyTrackingUpdate = z.infer<typeof VacancyTrackingUpdateSchema>;
+export type VacancyTracking = z.infer<typeof VacancyTrackingSchema>;
+
 const SourceCodeSchema = z.string().min(1).max(32);
 
 export const SEARCH_RESULTS_PAGE_SIZE = 50;
@@ -38,14 +73,12 @@ export const SearchResultsQuerySchema = z.strictObject({
 
 export type SearchResultsQuery = z.infer<typeof SearchResultsQuerySchema>;
 
-const VacancyResultSchema = z.strictObject({
-  id: SearchProfileSchema.shape.id,
+const VacancyResultSchema = VacancyTrackingSchema.extend({
   title: z.string(),
   url: z.url({ protocol: /^https?$/ }),
   company: z.string().nullable(),
   source: z.string(),
   publishedAt: z.iso.datetime().nullable(),
-  status: VacancyStatusSchema,
 });
 
 export const SearchResultsSchema = z.strictObject({

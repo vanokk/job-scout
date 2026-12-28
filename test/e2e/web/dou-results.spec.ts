@@ -4,6 +4,11 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import {
+  AuthUserSchema,
+  SEARCH_PROFILE_OWNER_HEADER,
+  VacancyTrackingSchema,
+} from '@job-scout/shared';
 import { expect } from '@playwright/test';
 import type { APIResponse } from '@playwright/test';
 import type { RowDataPacket } from 'mysql2/promise';
@@ -31,7 +36,7 @@ const workerScript = `
     .catch(() => { process.exitCode = 1; });
 `;
 
-test('shows one fixture result, preserves it on repeat and error, and isolates the next account', async ({
+test('tracks a fixture vacancy, retries a failed save and preserves tracking across new scans and accounts', async ({
   authEmails: [email, otherEmail],
   baseURL,
   page,
@@ -75,6 +80,7 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
       data: { ...credentials, email: otherEmail },
     });
     expect(registerOther.status()).toBe(201);
+    const otherOwner = AuthUserSchema.parse((await registerOther.json()).user);
     const otherCookies = await context.cookies();
     const registerOwner = await context.request.post('/api/auth/register', {
       headers: { origin },
@@ -131,25 +137,91 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
     await expect(results.getByText('Поиск завершён.')).toBeVisible();
     const title = results.getByRole('link', { name: 'Backend — синтетическое совпадение DOU' });
-    await expect(results.getByRole('listitem')).toHaveCount(1);
-    await expect(title).toHaveAttribute(
-      'href',
-      'https://jobs.dou.ua/companies/jobscout-fixture/vacancies/' + id + '01/',
-    );
-    await expect(results.getByRole('listitem').getByText('Новая')).toBeVisible();
-    const status = results.getByRole('combobox', { name: 'Статус' });
-    await status.selectOption('interesting');
+    const card = results.getByRole('listitem');
+    const originalUrl = 'https://jobs.dou.ua/companies/jobscout-fixture/vacancies/' + id + '01/';
+    const trackingPath = /\/api\/search-results\/\d+\/tracking$/;
+    const appliedAt = card.getByText('Первый отклик', { exact: false }).locator('time');
+    const edit = card.getByRole('button', { name: 'Статус и заметка' });
+    const vacancyStatus = card.getByRole('combobox', { name: 'Статус вакансии' });
+    const note = card.getByRole('textbox', { name: 'Заметка' });
+    const noteText = 'Уточнить формат работы.\nСвязаться в пятницу.';
+    const statusText = (label: string) =>
+      card.getByText(label, { exact: true }).filter({ visible: true });
+
+    await expect(card).toHaveCount(1);
+    await expect(title).toHaveAttribute('href', originalUrl);
+    await expect(statusText('Новая')).toBeVisible();
+    const status = results.getByRole('combobox', { name: 'Статус', exact: true });
+    await status.selectOption('applied');
     await expect(results.getByText('По выбранным фильтрам вакансий нет.')).toBeVisible();
     await expect(title).toHaveCount(0);
-    await status.selectOption('');
+    await status.selectOption('new');
     await expect(title).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath('dou-fixture-success.png'), fullPage: true });
 
-    await pool.execute(
-      `UPDATE user_vacancies uv JOIN users u ON u.id = uv.user_id
-       SET uv.status = 'applied', uv.note = 'Тестовая заметка', uv.applied_at = UTC_TIMESTAMP(3) WHERE u.email = ?`,
-      [email],
+    const trackingRequests: string[] = [];
+    page.on('request', (request) => {
+      if (trackingPath.test(request.url())) trackingRequests.push(request.method());
+    });
+    await context.route(originalUrl, (route) => route.fulfill({ body: 'Оригинал вакансии' }), {
+      times: 1,
+    });
+    const popupOpened = page.waitForEvent('popup');
+    await title.click();
+    const popup = await popupOpened;
+    await expect(popup).toHaveURL(originalUrl);
+    await popup.close();
+    await expect(statusText('Новая')).toBeVisible();
+    await expect(appliedAt).toHaveCount(0);
+    expect(trackingRequests).toEqual([]);
+
+    await edit.focus();
+    await edit.press('Enter');
+    await expect(edit).toHaveAttribute('aria-expanded', 'true');
+    await expect(vacancyStatus).toHaveValue('new');
+    expect(await vacancyStatus.locator('option').allTextContents()).toEqual([
+      'Новая',
+      'Интересно',
+      'Отклик отправлен',
+      'Отклонена',
+      'В архиве',
+    ]);
+    await vacancyStatus.selectOption('applied');
+    await note.fill(noteText);
+    await page.route(trackingPath, (route) => route.fulfill({ status: 503 }), { times: 1 });
+    await card.getByRole('button', { name: 'Сохранить изменения' }).click();
+    await expect(card.getByRole('alert')).toContainText('Не удалось сохранить статус и заметку');
+    await expect(vacancyStatus).toHaveValue('applied');
+    await expect(note).toHaveValue(noteText);
+    await expect(statusText('Новая')).toBeVisible();
+    await expect(appliedAt).toHaveCount(0);
+
+    const savedResponse = page.waitForResponse(
+      (response) => trackingPath.test(response.url()) && response.request().method() === 'PATCH',
     );
+    const retry = card.getByRole('button', { name: 'Повторить сохранение' });
+    await expect(retry).toBeFocused();
+    await retry.press('Enter');
+    const saved = await savedResponse;
+    expect(saved.status()).toBe(200);
+    const tracking = VacancyTrackingSchema.parse(await saved.json());
+    if (!tracking.appliedAt) throw new Error('Expected the first application date');
+    expect(tracking).toMatchObject({ status: 'applied', note: noteText });
+    expect(trackingRequests).toEqual(['PATCH', 'PATCH']);
+    await expect(results.getByText('По выбранным фильтрам вакансий нет.')).toBeVisible();
+    await status.selectOption('applied');
+    await expect(statusText('Отклик отправлен')).toBeVisible();
+    await expect(appliedAt).toHaveAttribute('datetime', tracking.appliedAt);
+    await expect(appliedAt).toContainText('UTC');
+    await edit.click();
+    await expect(note).toHaveValue(noteText);
+    for (const width of [375, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+      await card.screenshot({ path: testInfo.outputPath(`vacancy-tracking-${width}.png`) });
+    }
+
     await pool.execute(
       `UPDATE scan_jobs j JOIN users u ON u.id = j.user_id
        SET j.created_at = UTC_TIMESTAMP(3) - INTERVAL 2 SECOND WHERE u.email = ?`,
@@ -159,13 +231,15 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
     await startScan();
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
     await expect(results.getByText('Поиск завершён.')).toBeVisible();
-    await expect(results.getByRole('listitem')).toHaveCount(1);
-    await expect(results.getByRole('listitem').getByText('Отклик отправлен')).toBeVisible();
+    await expect(card).toHaveCount(1);
+    await expect(statusText('Отклик отправлен')).toBeVisible();
+    await expect(appliedAt).toHaveAttribute('datetime', tracking.appliedAt);
+    await expect(note).toHaveValue(noteText);
     const [[personal]] = await pool.execute<RowDataPacket[]>(
       'SELECT uv.note FROM user_vacancies uv JOIN users u ON u.id = uv.user_id WHERE u.email = ?',
       [email],
     );
-    expect(personal?.note).toBe('Тестовая заметка');
+    expect(personal?.note).toBe(noteText);
 
     await pool.execute(
       `UPDATE scan_jobs j JOIN users u ON u.id = j.user_id
@@ -186,20 +260,44 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
     });
     await expect(results.getByRole('alert')).toContainText('Лента RSS повреждена');
     await expect(title).toBeVisible();
-    for (const width of [375, 768, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-        width,
-      );
-    }
-    await page.setViewportSize({ width: 768, height: 900 });
-    await page.screenshot({ path: testInfo.outputPath('dou-fixture-results.png'), fullPage: true });
+    await page.reload();
+    await expect(statusText('Отклик отправлен')).toBeVisible();
+    await expect(appliedAt).toHaveAttribute('datetime', tracking.appliedAt);
+    await edit.click();
+    await expect(note).toHaveValue(noteText);
 
+    let releaseSessionCheck = () => {};
+    const canReleaseSessionCheck = new Promise<void>((resolve) => {
+      releaseSessionCheck = resolve;
+    });
+    await page.route(
+      '/api/auth/session',
+      async (route) => {
+        await canReleaseSessionCheck;
+        await route.continue();
+      },
+      { times: 1 },
+    );
     await context.addCookies(otherCookies);
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(page.getByText('Проверяем сессию…')).toBeVisible();
+      await expect(page.getByRole('textbox', { name: 'Заметка', includeHidden: true })).toHaveCount(
+        0,
+      );
+    } finally {
+      releaseSessionCheck();
+    }
     await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
+    await status.selectOption('');
     await expect(results.getByText('Запустите поиск из сохранённого профиля.')).toBeVisible();
     await expect(title).toHaveCount(0);
+    await expect(note).toHaveCount(0);
+    const foreign = await page.request.patch(`/api/search-results/${tracking.id}/tracking`, {
+      headers: { origin, [SEARCH_PROFILE_OWNER_HEADER]: otherOwner.id },
+      data: { note: 'Чужая карточка' },
+    });
+    expect(foreign.status()).toBe(404);
   } finally {
     releaseInitialResults();
     try {

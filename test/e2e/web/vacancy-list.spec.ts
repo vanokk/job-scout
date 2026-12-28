@@ -22,6 +22,8 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
     source: 'DOU',
     publishedAt: null,
     status: 'new',
+    note: null,
+    appliedAt: null,
   };
   const lastVacancy = {
     ...firstVacancy,
