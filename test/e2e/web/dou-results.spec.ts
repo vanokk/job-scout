@@ -136,7 +136,7 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
       'href',
       'https://jobs.dou.ua/companies/jobscout-fixture/vacancies/' + id + '01/',
     );
-    await expect(results.getByText('Новая')).toBeVisible();
+    await expect(results.getByRole('listitem').getByText('Новая')).toBeVisible();
     const status = results.getByRole('combobox', { name: 'Статус' });
     await status.selectOption('interesting');
     await expect(results.getByText('По выбранным фильтрам вакансий нет.')).toBeVisible();
@@ -160,7 +160,7 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
     await expect(results.getByText('Поиск завершён.')).toBeVisible();
     await expect(results.getByRole('listitem')).toHaveCount(1);
-    await expect(results.getByText('Отклик отправлен')).toBeVisible();
+    await expect(results.getByRole('listitem').getByText('Отклик отправлен')).toBeVisible();
     const [[personal]] = await pool.execute<RowDataPacket[]>(
       'SELECT uv.note FROM user_vacancies uv JOIN users u ON u.id = uv.user_id WHERE u.email = ?',
       [email],
