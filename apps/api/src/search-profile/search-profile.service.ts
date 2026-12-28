@@ -27,6 +27,16 @@ export class SearchProfileService {
     return row ? parseProfileRow(row) : null;
   }
 
+  async findOwned(connection: PoolConnection, userId: string, profileId: string) {
+    const [rows] = await connection.execute<SearchProfileRow[]>(
+      `SELECT id, role, required_technologies, excluded_keywords, enabled_sources
+       FROM search_profiles WHERE user_id = ? AND id = ? AND archived_at IS NULL`,
+      [userId, profileId],
+    );
+    const [row] = rows;
+    return row ? parseProfileRow(row) : null;
+  }
+
   async save(
     connection: PoolConnection,
     userId: string,

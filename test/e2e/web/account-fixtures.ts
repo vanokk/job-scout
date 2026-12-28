@@ -1,8 +1,12 @@
 import { test as base } from '@playwright/test';
 import { createPool } from 'mysql2/promise';
+import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { randomUUID } from 'node:crypto';
 
-export const test = base.extend<{ authEmails: [string, string] }>({
+export const test = base.extend<{
+  authEmails: [string, string];
+  scanFixture: { pool: Pool; source: string };
+}>({
   authEmails: async ({ browserName }, use) => {
     const email = `e2e-${browserName}-${randomUUID()}@example.test`;
     const emails: [string, string] = [
@@ -14,6 +18,7 @@ export const test = base.extend<{ authEmails: [string, string] }>({
       await use(emails);
     } finally {
       try {
+        await deleteFixtureScanJobs(pool, emails);
         await pool.execute(
           'DELETE search_profiles FROM search_profiles JOIN users ON users.id = search_profiles.user_id WHERE users.email IN (?, ?)',
           emails,
@@ -24,7 +29,35 @@ export const test = base.extend<{ authEmails: [string, string] }>({
       }
     }
   },
+  scanFixture: async ({ authEmails }, use) => {
+    const pool = createTestPool();
+    const source = `e2e-${randomUUID().slice(0, 20)}`;
+    try {
+      const [rows] = await pool.query<(RowDataPacket & { enabled: number })[]>(
+        `SELECT EXISTS(SELECT 1 FROM sources
+         WHERE code IN ('dou', 'djinni') AND enabled = TRUE) AS enabled`,
+      );
+      if (!rows[0] || rows[0].enabled) {
+        throw new Error('Playwright scan tests require DOU and Djinni to be disabled');
+      }
+      await use({ pool, source });
+    } finally {
+      try {
+        await deleteFixtureScanJobs(pool, authEmails);
+        await pool.execute('DELETE FROM sources WHERE code = ?', [source]);
+      } finally {
+        await pool.end();
+      }
+    }
+  },
 });
+
+function deleteFixtureScanJobs(pool: Pool, emails: [string, string]) {
+  return pool.execute(
+    'DELETE j FROM scan_jobs j JOIN users u ON u.id = j.user_id WHERE u.email IN (?, ?)',
+    emails,
+  );
+}
 
 function createTestPool() {
   const { DB_TEST_HOST, DB_TEST_PORT, DB_TEST_USER, DB_TEST_PASSWORD, DB_TEST_DATABASE } =

@@ -78,6 +78,7 @@ describe('email/password authentication API', () => {
       '/auth/register',
       '/auth/session',
       '/health',
+      '/scan-jobs',
       '/search-profile',
     ]);
     expect(openApi.components?.securitySchemes).toHaveProperty('session');

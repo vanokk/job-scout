@@ -5,15 +5,17 @@ import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 import { AppModule } from './app.module';
+import { noStoreScanResponse } from './scan-jobs/scan-jobs.controller';
 
 async function bootstrap(): Promise<void> {
   const port = Number(process.env.API_PORT ?? 3001);
   const app = await NestFactory.create(AppModule);
+  app.use('/scan-jobs', noStoreScanResponse);
   const openApiConfig = new DocumentBuilder()
     .setTitle('JobScout API')
     .setVersion('0.1.0')
     .setDescription(
-      'Auth POST and search profile PUT requests require Origin to match the configured AUTH_ALLOWED_ORIGIN.',
+      'Auth POST, search profile PUT and scan job POST requests require Origin to match AUTH_ALLOWED_ORIGIN.',
     )
     .addCookieAuth('job_scout_session', { type: 'apiKey', in: 'cookie' }, 'session')
     .build();

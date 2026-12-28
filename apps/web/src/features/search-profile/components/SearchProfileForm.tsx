@@ -13,6 +13,7 @@ import {
   searchProfileValues,
 } from '../search-profile-form';
 import type { SearchProfileFormValues } from '../search-profile-form';
+import { useStartScan } from '../useStartScan';
 
 export function SearchProfileForm({
   profile,
@@ -36,6 +37,8 @@ export function SearchProfileForm({
   });
   const request = useRef<AbortController | null>(null);
   const [notice, setNotice] = useState<'saved' | 'failed'>();
+  const [profileId, setProfileId] = useState(profile?.id);
+  const scan = useStartScan(userId, isSessionVerified, onSessionChanged);
   useEffect(() => {
     if (isSessionVerified) return () => request.current?.abort();
   }, [isSessionVerified]);
@@ -48,7 +51,9 @@ export function SearchProfileForm({
     try {
       const saved = await saveSearchProfile(userId, criteria, controller.signal);
       if (controller.signal.aborted) return;
+      scan.resetAfterSave();
       reset(searchProfileValues(saved));
+      setProfileId(saved.id);
       setNotice('saved');
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -99,9 +104,29 @@ export function SearchProfileForm({
             </div>
           );
         })}
-        <button type="submit" className={buttonClass} aria-disabled={isSubmitting}>
-          {isSubmitting ? 'Сохранение…' : 'Сохранить профиль'}
-        </button>
+        <div className="flex flex-wrap gap-3">
+          <button type="submit" className={buttonClass} aria-disabled={isSubmitting}>
+            {isSubmitting ? 'Сохранение…' : 'Сохранить профиль'}
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={!profileId || scan.isStarting}
+            aria-describedby={!profileId || isDirty ? 'start-scan-hint' : undefined}
+            onClick={() => {
+              if (profileId) void scan.start(profileId);
+            }}
+          >
+            {scan.isStarting ? 'Запускаем…' : 'Найти'}
+          </button>
+        </div>
+        {(!profileId || isDirty) && (
+          <p id="start-scan-hint" className="text-sm text-slate-600">
+            {profileId
+              ? 'Поиск использует последнюю сохранённую версию профиля.'
+              : 'Сохраните профиль, чтобы запустить поиск.'}
+          </p>
+        )}
       </fieldset>
       {notice === 'saved' && !isDirty && <p role="status">Профиль сохранён.</p>}
       {notice === 'failed' && (
@@ -109,6 +134,7 @@ export function SearchProfileForm({
           Не удалось сохранить профиль. Попробуйте ещё раз.
         </p>
       )}
+      {scan.message && <p role="status">{scan.message}</p>}
     </form>
   );
 }
