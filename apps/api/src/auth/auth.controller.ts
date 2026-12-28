@@ -29,7 +29,8 @@ import { AuthError } from './auth.errors';
 import { AuthExceptionFilter } from './auth-exception.filter';
 import { AuthRequestGuard } from './auth-request.guard';
 
-const SESSION_COOKIE = 'job_scout_session';
+import { readSessionToken, SESSION_COOKIE } from './session-cookie';
+
 const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const passwordProperty = {
   type: 'string',
@@ -175,14 +176,6 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success) throw new BadRequestException('Invalid request body');
   return result.data;
-}
-
-function readSessionToken(request: Request): string | undefined {
-  const cookie = request.headers.cookie
-    ?.split(';')
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${SESSION_COOKIE}=`));
-  return cookie?.slice(SESSION_COOKIE.length + 1);
 }
 
 function cookieOptions() {

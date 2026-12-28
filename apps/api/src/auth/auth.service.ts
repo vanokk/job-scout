@@ -75,11 +75,17 @@ export class AuthService {
     }
   }
 
-  async getSession(sessionToken: string): Promise<AuthUser> {
+  getSession(sessionToken: string): Promise<AuthUser> {
+    return this.withSession(sessionToken, (user) => Promise.resolve(user));
+  }
+
+  async withSession<T>(
+    sessionToken: string,
+    useSession: (user: AuthUser, connection: PoolConnection) => Promise<T>,
+  ): Promise<T> {
     const tokenHash = hashOpaqueToken(sessionToken);
     const connection = await this.database.pool.getConnection();
     try {
-      await connection.beginTransaction();
       const [sessionRows] = await connection.execute<SessionRow[]>(
         `SELECT user_id FROM user_sessions
          WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(3)
@@ -89,6 +95,8 @@ export class AuthService {
       const session = sessionRows[0];
       if (!session) throw new AuthError('session_expired');
 
+      // Establish the transaction's read view only after locking the account.
+      await connection.beginTransaction();
       const user = await this.lockUser(connection, session.user_id);
       if (!user?.email_verified_at) throw new AuthError('session_expired');
       const [activeSessions] = await connection.execute<SessionRow[]>(
@@ -104,10 +112,14 @@ export class AuthService {
         'UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP(3) WHERE token_hash = ?',
         [tokenHash],
       );
+      const result = await useSession({ id: user.id, email: user.email }, connection);
       await connection.commit();
-      return { id: user.id, email: user.email };
+      return result;
     } catch (error) {
-      await connection.rollback();
+      await connection.rollback().catch((rollbackError: unknown) => {
+        connection.destroy();
+        throw rollbackError;
+      });
       throw error;
     } finally {
       connection.release();

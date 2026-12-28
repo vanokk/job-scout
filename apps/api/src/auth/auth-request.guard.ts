@@ -17,15 +17,7 @@ export class AuthRequestGuard implements CanActivate {
     response.setHeader('Cache-Control', 'no-store');
     if (request.method !== 'POST') return true;
 
-    if (
-      !isAllowedAuthOrigin(
-        request.headers.origin,
-        process.env.AUTH_ALLOWED_ORIGIN,
-        process.env.NODE_ENV === 'production',
-      )
-    ) {
-      throw new ForbiddenException('origin_not_allowed');
-    }
+    assertAllowedAuthOrigin(request.headers.origin);
 
     const action = context.getHandler().name;
     if (action === 'logout') return true;
@@ -41,6 +33,18 @@ export class AuthRequestGuard implements CanActivate {
       throw new HttpException('too_many_attempts', HttpStatus.TOO_MANY_REQUESTS);
     }
     return true;
+  }
+}
+
+export function assertAllowedAuthOrigin(origin: string | undefined): void {
+  if (
+    !isAllowedAuthOrigin(
+      origin,
+      process.env.AUTH_ALLOWED_ORIGIN,
+      process.env.NODE_ENV === 'production',
+    )
+  ) {
+    throw new ForbiddenException('origin_not_allowed');
   }
 }
 

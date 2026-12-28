@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
-import { AccountSession } from '../../features/auth/components/AccountSession';
+import { AccountContent } from './AccountContent';
 import { fetchAuthApi, sessionCookieHeader } from '../../features/auth/auth-api.server';
 import { AuthPanel } from '../../features/auth/components/AuthPanel';
 
@@ -22,7 +22,7 @@ export default async function AccountPage() {
   // App Router history can restore this page after the browser's session changes.
   return (
     <AuthPanel title="Аккаунт">
-      <AccountSession />
+      <AccountContent />
     </AuthPanel>
   );
 }
