@@ -8,3 +8,4 @@ next-env.d.ts
 !.env.test.example
 .DS_Store
 test-results/
+/storage/cache/rss/

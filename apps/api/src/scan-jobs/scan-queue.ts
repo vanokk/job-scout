@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { ScanJob } from '@job-scout/shared';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 
+import { databaseNow } from '../database/database-clock';
 import { scanTransaction } from '../database/retry-transaction';
 import {
   JOB_LIFETIME_SECONDS,
@@ -17,6 +18,7 @@ const LOCK_WAIT_SECONDS = 2;
 type Candidate = { taskId: string; jobId: string; userId: string };
 type CandidateRow = RowDataPacket & Candidate;
 type JobRow = RowDataPacket & {
+  search_profile_id: string;
   profile_snapshot: unknown;
   started_at: Date | null;
   expires_at: Date;
@@ -33,6 +35,7 @@ type TaskRow = RowDataPacket & {
 type LockedTask = { job: JobRow; task: TaskRow; tasks: TaskRow[]; now: Date };
 
 export type ScanClaim = Candidate & {
+  sourceId: string;
   sourceCode: string;
   isSourceEnabled: boolean;
   profileSnapshot: unknown;
@@ -75,17 +78,27 @@ export async function finishScanClaim(
   claim: ScanClaim,
   outcome: AttemptOutcome,
 ): Promise<TaskChange | undefined> {
+  return withActiveScanClaim(connection, claim, (state) =>
+    transitionTask(connection, claim, state, outcome, claim.leaseToken),
+  );
+}
+
+export function withActiveScanClaim<T>(
+  connection: PoolConnection,
+  claim: ScanClaim,
+  operation: (state: LockedTask) => Promise<T>,
+): Promise<T | undefined> {
   return withLockedTask(connection, claim, (state) => {
     const { task, now } = state;
     if (
-      task.status !== 'running' ||
-      !task.locked_until ||
-      task.locked_until <= now ||
-      !task.lease_token?.equals(claim.leaseToken)
+      task.status === 'running' &&
+      task.source_id === claim.sourceId &&
+      task.locked_until &&
+      task.locked_until > now &&
+      task.lease_token?.equals(claim.leaseToken)
     ) {
-      return;
+      return operation(state);
     }
-    return transitionTask(connection, claim, state, outcome, claim.leaseToken);
   });
 }
 
@@ -119,7 +132,7 @@ function withLockedTask<T>(
     );
     if (!owners[0]) return;
     const [jobs] = await connection.execute<JobRow[]>(
-      `SELECT profile_snapshot, started_at, TIMESTAMPADD(SECOND, ?, created_at) AS expires_at
+      `SELECT search_profile_id, profile_snapshot, started_at, TIMESTAMPADD(SECOND, ?, created_at) AS expires_at
        FROM scan_jobs WHERE id = ? AND user_id = ? FOR UPDATE WAIT ${LOCK_WAIT_SECONDS}`,
       [JOB_LIFETIME_SECONDS, jobId, userId],
     );
@@ -132,11 +145,7 @@ function withLockedTask<T>(
     );
     const task = tasks.find(({ id }) => id === taskId);
     if (!task) return;
-    const [clock] = await connection.execute<(RowDataPacket & { now: Date })[]>(
-      'SELECT UTC_TIMESTAMP(3) AS now',
-    );
-    if (!clock[0]) throw new Error('Database clock unavailable');
-    return operation({ task, job, tasks, now: clock[0].now });
+    return operation({ task, job, tasks, now: await databaseNow(connection) });
   });
 }
 
@@ -174,6 +183,7 @@ async function claimTask(
     claim: {
       ...candidate,
       leaseToken,
+      sourceId: task.source_id,
       sourceCode: source.code,
       isSourceEnabled: Boolean(source.enabled),
       profileSnapshot: job.profile_snapshot,

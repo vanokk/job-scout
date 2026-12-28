@@ -9,7 +9,7 @@ const ScanProfileIdSchema = SearchProfileSchema.shape.id.refine(
 );
 export const StartScanSchema = z.strictObject({ searchProfileId: ScanProfileIdSchema });
 
-const ScanJobSchema = z.strictObject({
+export const ScanJobSchema = z.strictObject({
   id: SearchProfileSchema.shape.id,
   status: z.enum(['queued', 'running', 'completed', 'partial_failed', 'failed']),
 });

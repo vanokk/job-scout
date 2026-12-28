@@ -1,4 +1,6 @@
-import type { ScanJob } from '@job-scout/shared';
+import type { ScanErrorCode, ScanJob } from '@job-scout/shared';
+
+export type { ScanErrorCode } from '@job-scout/shared';
 
 export const MAX_ATTEMPTS = 3;
 export const JOB_LIFETIME_SECONDS = 30 * 60;
@@ -11,19 +13,9 @@ const BACKOFF_MS = 5_000;
 const JITTER_MS = 1_000;
 const DEFER_MS = 5_000;
 
-export type ScanErrorCode =
-  | 'scan_expired'
-  | 'scan_attempts_exhausted'
-  | 'scan_lease_expired'
-  | 'source_timeout'
-  | 'source_error'
-  | 'source_disabled'
-  | 'source_handler_unavailable'
-  | 'invalid_scan_snapshot';
-
 export type AttemptOutcome =
   | { kind: 'completed' }
-  | { kind: 'deferred' }
+  | { kind: 'deferred'; retryAt?: Date }
   | { kind: 'retry' | 'failed'; errorCode: ScanErrorCode };
 
 export type ScanTaskStatus = 'queued' | 'running' | 'completed' | 'failed';
@@ -50,7 +42,7 @@ export function taskTransition(
     return {
       status: 'queued',
       attempts: attempts - 1,
-      nextAttemptAt: new Date(now.getTime() + DEFER_MS),
+      nextAttemptAt: new Date(Math.max(now.getTime() + DEFER_MS, outcome.retryAt?.getTime() ?? 0)),
       errorCode: null,
     };
   }

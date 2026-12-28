@@ -1,14 +1,11 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useLayoutEffect, useRef, useState } from 'react';
 
+import { searchResultsKey } from '../search-results/search-results-client';
 import { startScanJob } from './scan-job-client';
 import { ProfileSessionChanged } from './search-profile-client';
 
 const messages = {
-  queued: 'Поиск поставлен в очередь.',
-  running: 'Поиск выполняется.',
-  completed: 'Поиск завершён.',
-  partial_failed: 'Поиск завершён. Некоторые источники вернули ошибку.',
-  failed: 'Поиск завершился с ошибкой.',
   profile_unavailable: 'Сохранённый профиль недоступен. Обновите страницу.',
   sources_unavailable: 'Для сохранённого профиля пока нет доступных источников.',
   rate_limited: 'Подождите секунду и повторите запуск.',
@@ -21,6 +18,7 @@ export function useStartScan(
   isSessionVerified: boolean,
   onSessionChanged: () => void,
 ) {
+  const queryClient = useQueryClient();
   const request = useRef<AbortController | null>(null);
   const pending = useRef<{ profileId: string; key: string } | null>(null);
   const [isStarting, setIsStarting] = useState(false);
@@ -48,7 +46,11 @@ export function useStartScan(
       const result = await startScanJob(userId, profileId, key, controller.signal);
       if (controller.signal.aborted) return;
       pending.current = null;
-      setNotice(result);
+      if (result === 'started') {
+        void queryClient.invalidateQueries({ queryKey: searchResultsKey(userId) });
+      } else {
+        setNotice(result);
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof ProfileSessionChanged) onSessionChanged();

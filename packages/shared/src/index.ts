@@ -43,3 +43,7 @@ export {
   StartScanResponseSchema,
 } from './scan-job';
 export type { ScanJob } from './scan-job';
+
+export { normalizeVacancyUrl } from './normalize-vacancy-url';
+export { ScanErrorCodeSchema, SearchResultsSchema } from './search-results';
+export type { ScanErrorCode, SearchResults, VacancyResult } from './search-results';

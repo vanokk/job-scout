@@ -5,14 +5,32 @@ import {
   SCAN_IDEMPOTENCY_HEADER,
   SEARCH_PROFILE_OWNER_HEADER,
   SearchProfileResponseSchema,
+  SearchResultsSchema,
   StartScanResponseSchema,
 } from '@job-scout/shared';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
 
 import { AppModule } from '../../../apps/api/src/app.module';
 import { DatabaseService } from '../../../apps/api/src/database/database.service';
+import {
+  CACHE_FILE,
+  cacheLocation,
+  RSS_CACHE_TTL_MS,
+} from '../../../apps/api/src/rss/dou-fixture-cache';
+import { createDouFixtureHandler } from '../../../apps/api/src/rss/dou-fixture-handler';
+import { parseDouFeed, sha256 } from '../../../apps/api/src/rss/parse-dou-feed';
+import type { DouVacancy } from '../../../apps/api/src/rss/parse-dou-feed';
+import {
+  acceptFixtureSource,
+  releaseFixtureSource,
+  reserveFixtureSource,
+} from '../../../apps/api/src/rss/source-lease';
+import { saveScanResults } from '../../../apps/api/src/scan-jobs/save-scan-results';
 import { noStoreScanResponse } from '../../../apps/api/src/scan-jobs/scan-jobs.controller';
 import { ScanJobsService } from '../../../apps/api/src/scan-jobs/scan-jobs.service';
 import { finishScanClaim, nextScanStep } from '../../../apps/api/src/scan-jobs/scan-queue';
@@ -27,6 +45,7 @@ const criteria = {
 };
 const users: string[] = [];
 const sources: string[] = [];
+let cleanFixture: (() => Promise<void>) | undefined;
 let app: INestApplication;
 let pool: Pool;
 let base: string;
@@ -36,6 +55,7 @@ type Session = { id: string; cookie: string };
 beforeAll(async () => {
   vi.stubEnv('AUTH_ALLOWED_ORIGIN', origin);
   vi.stubEnv('NODE_ENV', 'test');
+  vi.stubEnv('RSS_SOURCE_MODE', '');
   app = await NestFactory.create(AppModule, { logger: false });
   app.use('/scan-jobs', noStoreScanResponse);
   await app.listen(0, '127.0.0.1');
@@ -54,6 +74,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
   for (const id of users.splice(0)) {
+    await pool.execute('DELETE FROM user_vacancies WHERE user_id = ?', [id]);
     await pool.execute('DELETE FROM scan_jobs WHERE user_id = ?', [id]);
     await pool.execute('DELETE FROM search_profiles WHERE user_id = ?', [id]);
     await pool.execute('DELETE FROM users WHERE id = ?', [id]);
@@ -65,6 +86,11 @@ afterEach(async () => {
     );
     await pool.execute('DELETE FROM sources WHERE code = ?', [code]);
   }
+  if (cleanFixture) {
+    await cleanFixture();
+    cleanFixture = undefined;
+  }
+  process.env.RSS_SOURCE_MODE = '';
 });
 
 afterAll(async () => {
@@ -445,11 +471,11 @@ async function register(): Promise<Session> {
   return { id, cookie };
 }
 
-async function saveProfile(session: Session, codes?: string[]) {
+async function saveProfile(session: Session, codes?: string[], savedCriteria = criteria) {
   const response = await fetch(`${base}/search-profile`, {
     method: 'PUT',
     headers: sessionHeaders(session),
-    body: JSON.stringify(criteria),
+    body: JSON.stringify(savedCriteria),
   });
   expect(response.status).toBe(200);
   const { profile } = SearchProfileResponseSchema.parse(await response.json());
@@ -554,4 +580,378 @@ function deferredSignal() {
     resolve = complete;
   });
   return { promise, resolve };
+}
+
+test('imports three DOU items, shares one cache, and preserves personal match fields across scans', async () => {
+  const fixture = await prepareDouFixture();
+  const owner = await register();
+  const other = await register();
+  const job = await startDouJob(owner);
+  expect((await searchResults(owner)).latestScan).toMatchObject({ status: 'queued' });
+  expect(await runScanPass(pool, fixture.handler)).toMatchObject({ steps: 1, failures: [] });
+  expect((await tasks(job.id))[0]).toMatchObject({
+    status: 'completed',
+    found_count: 2,
+    matched_count: 1,
+    new_count: 1,
+  });
+
+  const results = await searchResults(owner);
+  expect(results.latestScan).toMatchObject({ id: job.id, status: 'completed', matchedCount: 1 });
+  expect(results.vacancies).toMatchObject([
+    {
+      title: 'Backend — синтетическое совпадение DOU',
+      status: 'new',
+      company: null,
+      source: 'DOU',
+    },
+  ]);
+  expect(await searchResults(other)).toMatchObject({ latestScan: null, vacancies: [] });
+  const denied = await fetch(base + '/search-results', {
+    headers: { ...sessionHeaders(other), [SEARCH_PROFILE_OWNER_HEADER]: owner.id },
+  });
+  expect(denied.status).toBe(409);
+  expect(denied.headers.get('cache-control')).toBe('no-store');
+  const unauthenticated = await fetch(base + '/search-results');
+  expect(unauthenticated.status).toBe(401);
+  expect(unauthenticated.headers.get('cache-control')).toBe('no-store');
+
+  await pool.execute(
+    "UPDATE user_vacancies SET status = 'applied', note = 'keep this', applied_at = '2026-01-02 03:04:05.001' WHERE user_id = ?",
+    [owner.id],
+  );
+  const firstSeen = await observedAt(job.id);
+  const originalFetch = (await fixtureSource()).last_fetched_at;
+  const cacheStamp = (await stat(join(fixture.paths.cache, CACHE_FILE))).mtimeMs;
+  await writeFile(fixture.paths.source, '<invalid'); // A cache hit must not read the file again.
+  await allowNextScan(owner.id);
+  const repeat = await startDouJob(owner);
+  expect(await runScanPass(pool, createDouFixtureHandler(pool, fixture.paths))).toMatchObject({
+    steps: 1,
+    failures: [],
+  });
+  expect((await tasks(repeat.id))[0]).toMatchObject({
+    found_count: 2,
+    matched_count: 1,
+    new_count: 0,
+  });
+  expect(await observedAt(repeat.id)).toEqual(firstSeen);
+  expect((await fixtureSource()).last_fetched_at).toEqual(originalFetch);
+  expect((await stat(join(fixture.paths.cache, CACHE_FILE))).mtimeMs).toBe(cacheStamp);
+  const [personal] = await pool.execute<RowDataPacket[]>(
+    'SELECT status, note, applied_at FROM user_vacancies WHERE user_id = ?',
+    [owner.id],
+  );
+  expect(personal).toEqual([
+    { status: 'applied', note: 'keep this', applied_at: new Date('2026-01-02T03:04:05.001Z') },
+  ]);
+
+  const otherJob = await startDouJob(other);
+  expect(await runScanPass(pool, fixture.handler)).toMatchObject({ failures: [] });
+  expect((await tasks(otherJob.id))[0]).toMatchObject({ new_count: 1 });
+  expect((await searchResults(other)).vacancies).toMatchObject([{ status: 'new' }]);
+  expect((await fixtureSource()).enabled).toBe(0);
+
+  const cachePath = join(fixture.paths.cache, CACHE_FILE);
+  const expiredAt = Date.now() - RSS_CACHE_TTL_MS - 1000;
+  await writeFile(
+    cachePath,
+    JSON.stringify({
+      version: 1,
+      observedAt: expiredAt,
+      fetchedAt: expiredAt,
+      body: fixture.body,
+    }),
+  );
+  await pool.query("UPDATE sources SET next_allowed_at = UTC_TIMESTAMP(3) WHERE code = 'dou'");
+  await allowNextScan(owner.id);
+  await startDouJob(owner);
+  expect(await runScanPass(pool, fixture.handler)).toMatchObject({ failures: ['invalid_rss'] });
+  expect(await searchResults(owner)).toMatchObject({
+    latestScan: { status: 'failed', errorCode: 'invalid_rss' },
+    vacancies: [{ status: 'applied' }],
+  });
+});
+
+test('defers a locked cache and busy source, rejects an expired source token, and reports bad RSS', async () => {
+  const fixture = await prepareDouFixture();
+  const owner = await register();
+  const job = await startDouJob(owner);
+  const path = await cacheLocation(fixture.paths.cache);
+  const key = 'job-scout-rss:' + sha256(path).toString('hex').slice(0, 40);
+  const other = await pool.getConnection();
+  try {
+    await other.execute('SELECT GET_LOCK(?, 0)', [key]);
+    expect(await runScanPass(pool, fixture.handler)).toMatchObject({ steps: 1, failures: [] });
+    expect((await tasks(job.id))[0]).toMatchObject({ status: 'queued', attempts: 0 });
+  } finally {
+    other.destroy();
+  }
+  await vi.waitFor(async () => {
+    const [[keyState]] = await pool.execute<RowDataPacket[]>('SELECT IS_FREE_LOCK(?) AS isFree', [
+      key,
+    ]);
+    expect(keyState?.isFree).toBe(1);
+  });
+  expect(await fixtureSource()).toMatchObject({ last_fetched_at: null });
+
+  const peer = await pool.getConnection();
+  const worker = await pool.getConnection();
+  const { id } = await fixtureSource();
+  try {
+    const first = await reserveFixtureSource(peer, id);
+    if (first.kind !== 'reserved') throw new Error('Expected the first source lease');
+    await makeDue(job.id);
+    expect(await runScanPass(pool, fixture.handler)).toMatchObject({ steps: 1, failures: [] });
+    expect((await tasks(job.id))[0]).toMatchObject({ status: 'queued', attempts: 0 });
+
+    await worker.execute(
+      'UPDATE sources SET fetch_locked_until = UTC_TIMESTAMP(3), next_allowed_at = UTC_TIMESTAMP(3) WHERE id = ?',
+      [id],
+    );
+    const second = await reserveFixtureSource(worker, id);
+    if (second.kind !== 'reserved') throw new Error('Expected source lease takeover');
+    expect(await acceptFixtureSource(peer, id, first.lease)).toBeUndefined();
+    await releaseFixtureSource(peer, id, first.lease);
+    expect((await fixtureSource()).fetch_lease_token).toEqual(second.lease.token);
+    await releaseFixtureSource(worker, id, second.lease);
+    expect((await fixtureSource()).next_allowed_at).toBeInstanceOf(Date);
+  } finally {
+    peer.release();
+    worker.release();
+  }
+  await pool.execute('UPDATE sources SET next_allowed_at = UTC_TIMESTAMP(3) WHERE id = ?', [id]);
+  await makeDue(job.id);
+  await writeFile(fixture.paths.source, '<invalid');
+  expect(await runScanPass(pool, fixture.handler)).toMatchObject({ failures: ['invalid_rss'] });
+  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await searchResults(owner)).toMatchObject({
+    latestScan: { status: 'failed', errorCode: 'invalid_rss' },
+    vacancies: [],
+  });
+});
+
+test('checks the task lease on every write and rolls back an incomplete sighting before retry', async () => {
+  const fixture = await prepareDouFixture();
+  const owner = await register();
+  const job = await startDouJob(owner);
+  const worker = await pool.getConnection();
+  try {
+    const first = await nextScanStep(worker, 'first');
+    if (first?.kind !== 'claimed') throw new Error('Expected claimed task');
+    await expireLease(job.id);
+    expect(await saveScanResults(worker, first.claim, fixture.result)).toBe(false);
+    expect(await searchResults(owner)).toMatchObject({ vacancies: [] });
+    await nextScanStep(worker, 'second');
+    await makeDue(job.id);
+    const second = await nextScanStep(worker, 'second');
+    if (second?.kind !== 'claimed') throw new Error('Expected reclaimed task');
+
+    const execute = worker.execute.bind(worker);
+    const write = vi.spyOn(worker, 'execute').mockImplementation((sql, values) => {
+      const statement = typeof sql === 'string' ? String(sql) : sql.sql;
+      if (statement.includes('INSERT INTO vacancy_sightings')) {
+        return Promise.reject(new Error('Simulated failure before the sighting commit'));
+      }
+      return execute(sql, values);
+    });
+    try {
+      await expect(saveScanResults(worker, second.claim, fixture.result)).rejects.toThrow(
+        'Simulated failure',
+      );
+    } finally {
+      write.mockRestore();
+    }
+    expect(await searchResults(owner)).toMatchObject({ vacancies: [] });
+
+    expect(await saveScanResults(worker, second.claim, fixture.result)).toBe(true);
+    const [matching, excluded] = fixture.vacancies;
+    if (!matching || !excluded) throw new Error('Expected two distinct fixture vacancies');
+    const thirdUrl = matching.url.replace(matching.externalId, fixture.thirdId);
+    expect(
+      await saveScanResults(worker, second.claim, {
+        observedAt: fixture.result.observedAt,
+        matches: [
+          { vacancy: excluded, matchesProfile: true },
+          {
+            vacancy: {
+              ...matching,
+              url: thirdUrl,
+              externalId: fixture.thirdId,
+              urlHash: sha256(thirdUrl),
+              contentHash: sha256(thirdUrl),
+            },
+            matchesProfile: true,
+          },
+        ],
+      }),
+    ).toBe(true);
+    await finishScanClaim(worker, second.claim, { kind: 'completed' });
+    expect((await tasks(job.id))[0]).toMatchObject({
+      found_count: 3,
+      matched_count: 2,
+      new_count: 2,
+      attempts: 2,
+    });
+  } finally {
+    worker.release();
+  }
+});
+
+test('does not overwrite a newer observation and keeps partial results visible on an identity conflict', async () => {
+  const fixture = await prepareDouFixture();
+  const owner = await register();
+  const first = await startDouJob(owner);
+  const [matching, excluded] = fixture.vacancies;
+  if (!matching || !excluded) throw new Error('Expected two distinct fixture vacancies');
+  const clock = new Date();
+  const prepare = (vacancies: DouVacancy[], observedAt = clock) => ({
+    kind: 'prepared' as const,
+    result: {
+      observedAt,
+      matches: vacancies.map((vacancy) => ({ vacancy, matchesProfile: true })),
+    },
+  });
+
+  const collision = { ...excluded, urlHash: matching.urlHash };
+  expect(await runScanPass(pool, async () => prepare([matching, collision]))).toMatchObject({
+    failures: ['vacancy_identity_conflict'],
+  });
+  expect((await tasks(first.id))[0]).toMatchObject({
+    status: 'failed',
+    found_count: 1,
+    matched_count: 1,
+    new_count: 1,
+  });
+  expect(await searchResults(owner)).toMatchObject({
+    latestScan: { status: 'failed', errorCode: 'vacancy_identity_conflict' },
+    vacancies: [{ title: matching.title }],
+  });
+  await pool.execute(
+    "UPDATE vacancies SET description = 'Full text', description_fetched_at = UTC_TIMESTAMP(3) WHERE external_id = ?",
+    [matching.externalId],
+  );
+  await allowNextScan(owner.id);
+  await startDouJob(owner);
+  const older = { ...matching, title: 'Stale content', contentHash: sha256('stale') };
+  expect(
+    await runScanPass(pool, async () => prepare([older], new Date(clock.getTime() - 10))),
+  ).toMatchObject({
+    failures: [],
+  });
+  const [[stored]] = await pool.execute<RowDataPacket[]>(
+    'SELECT title, content_hash, description, last_seen_at FROM vacancies WHERE external_id = ?',
+    [matching.externalId],
+  );
+  expect(stored).toMatchObject({
+    title: matching.title,
+    content_hash: matching.contentHash,
+    description: 'Full text',
+    last_seen_at: clock,
+  });
+});
+
+async function prepareDouFixture() {
+  const original = await fixtureSource();
+  if (original.enabled || original.hasActiveLease) {
+    throw new Error('Fixture integration requires a disabled and idle DOU source');
+  }
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'job-scout-integration-')));
+  const paths = { source: join(directory, 'dou.xml'), cache: join(directory, 'cache') };
+  const id = String(randomInt(1_000_000_000, 10_000_000_000)) + Date.now().toString().slice(-5);
+  const ids = [id + '01', id + '02', id + '03'];
+  cleanFixture = async () => {
+    try {
+      await pool.execute('DELETE FROM vacancies WHERE source_id = ? AND external_id IN (?, ?, ?)', [
+        original.id,
+        ...ids,
+      ]);
+      await pool.execute(
+        'UPDATE sources SET last_fetched_at = ?, next_allowed_at = ?, fetch_locked_until = ?, fetch_lease_token = ? WHERE id = ?',
+        [
+          original.last_fetched_at,
+          original.next_allowed_at,
+          original.fetch_locked_until,
+          original.fetch_lease_token,
+          original.id,
+        ],
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  };
+  process.env.RSS_SOURCE_MODE = 'dou_fixture';
+  await pool.execute(
+    'UPDATE sources SET last_fetched_at = NULL, next_allowed_at = NULL, fetch_locked_until = NULL, fetch_lease_token = NULL WHERE id = ?',
+    [original.id],
+  );
+  const buffer = await readFile('fixtures/rss/dou.xml', 'utf8');
+  const body = buffer
+    .replaceAll('99000000000000001', id + '01')
+    .replaceAll('99000000000000002', id + '02');
+  await writeFile(paths.source, body, { mode: 0o600 });
+  const vacancies = parseDouFeed(body);
+  return {
+    paths,
+    body,
+    thirdId: id + '03',
+    handler: createDouFixtureHandler(pool, paths),
+    vacancies,
+    result: {
+      observedAt: new Date(),
+      matches: vacancies.map((vacancy, index) => ({ vacancy, matchesProfile: index === 0 })),
+    },
+  };
+}
+
+async function fixtureSource() {
+  const [[source]] = await pool.execute<
+    (RowDataPacket & {
+      id: string;
+      enabled: number;
+      last_fetched_at: Date | null;
+      next_allowed_at: Date | null;
+      fetch_locked_until: Date | null;
+      fetch_lease_token: Buffer | null;
+      hasActiveLease: number | null;
+    })[]
+  >(
+    "SELECT *, fetch_locked_until > UTC_TIMESTAMP(3) AS hasActiveLease FROM sources WHERE code = 'dou'",
+  );
+  if (!source) throw new Error('DOU fixture source missing');
+  return source;
+}
+
+async function startDouJob(owner: Session) {
+  const profile = await saveProfile(owner, undefined, {
+    role: 'Backend',
+    requiredTechnologies: ['TypeScript'],
+    excludedKeywords: ['учебный'],
+  });
+  const response = await requestScan(owner, { searchProfileId: profile.id });
+  expect(response.status).toBe(201);
+  return readJob(response);
+}
+
+async function searchResults(owner: Session) {
+  const response = await fetch(base + '/search-results', { headers: sessionHeaders(owner) });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  return SearchResultsSchema.parse(await response.json());
+}
+
+async function observedAt(jobId: string) {
+  const [rows] = await pool.execute<(RowDataPacket & { source_observed_at: Date })[]>(
+    `SELECT s.source_observed_at FROM vacancy_sightings s JOIN scan_tasks t ON t.id = s.scan_task_id
+     WHERE t.scan_job_id = ? ORDER BY s.vacancy_id`,
+    [jobId],
+  );
+  return rows.map(({ source_observed_at }) => source_observed_at);
+}
+
+function allowNextScan(userId: string) {
+  return pool.execute(
+    'UPDATE scan_jobs SET created_at = UTC_TIMESTAMP(3) - INTERVAL 2 SECOND WHERE user_id = ?',
+    [userId],
+  );
 }

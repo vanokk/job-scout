@@ -36,5 +36,6 @@ export async function startScanJob(
     }
   }
   if (!response.ok) throw new Error('Scan job API unavailable');
-  return StartScanResponseSchema.parse(await response.json()).job.status;
+  StartScanResponseSchema.parse(await response.json());
+  return 'started';
 }

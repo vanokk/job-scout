@@ -57,7 +57,7 @@ export const SearchProfileResponseSchema = z.strictObject({
 export type SearchCriteria = z.infer<typeof SearchCriteriaSchema>;
 export type SearchProfile = z.infer<typeof SearchProfileSchema>;
 
-export const SearchProfileSnapshotSchema = z
+const SearchProfileSnapshotV1Schema = z
   .strictObject({
     version: z.literal(1),
     criteria: SearchCriteriaSchema,
@@ -65,5 +65,19 @@ export const SearchProfileSnapshotSchema = z
     globalExclusions: z.strictObject({ excludedCompanies: z.tuple([]).readonly() }).readonly(),
   })
   .readonly();
+
+const DouFixtureSnapshotSchema = z
+  .strictObject({
+    ...SearchProfileSnapshotV1Schema.unwrap().shape,
+    version: z.literal(2),
+    mode: z.literal('dou_fixture'),
+    sources: z.tuple([z.literal('dou')]).readonly(),
+  })
+  .readonly();
+
+export const SearchProfileSnapshotSchema = z.discriminatedUnion('version', [
+  SearchProfileSnapshotV1Schema,
+  DouFixtureSnapshotSchema,
+]);
 
 export type SearchProfileSnapshot = z.infer<typeof SearchProfileSnapshotSchema>;

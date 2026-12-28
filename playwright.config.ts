@@ -14,6 +14,7 @@ const apiEnv = {
   AUTH_ALLOWED_ORIGIN: baseURL,
   AUTH_LOCAL_INBOX: 'true',
   AUTH_LOCAL_INBOX_KEY: inboxKey,
+  RSS_SOURCE_MODE: process.env.PLAYWRIGHT_DOU_FIXTURE === '1' ? 'dou_fixture' : '',
 };
 const webEnv = { PORT: webPort, API_BASE_URL: apiURL };
 
