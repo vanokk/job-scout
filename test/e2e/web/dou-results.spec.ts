@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect } from '@playwright/test';
+import type { APIResponse } from '@playwright/test';
 import type { RowDataPacket } from 'mysql2/promise';
 
 import { test } from './account-fixtures';
@@ -56,6 +57,10 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'job-scout-e2e-rss-')));
   const source = join(directory, 'dou.xml');
   const cache = join(directory, 'cache');
+  let releaseInitialResults = () => {};
+  const canReleaseInitialResults = new Promise<void>((resolve) => {
+    releaseInitialResults = resolve;
+  });
 
   try {
     const body = await readFile('fixtures/rss/dou.xml', 'utf8');
@@ -77,6 +82,27 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
     });
     expect(registerOwner.status()).toBe(201);
 
+    let hasStartedFirstScan = false;
+    let hasInitialSnapshot = false;
+    let initialResponse: Promise<APIResponse> | undefined;
+    await page.route('/api/search-results', async (route) => {
+      if (hasStartedFirstScan) return route.continue();
+      const stale = await (initialResponse ??= route.fetch());
+      expect(stale.ok()).toBe(true);
+      expect(await stale.json()).toMatchObject({ latestScan: null, vacancies: [] });
+      hasInitialSnapshot = true;
+      await canReleaseInitialResults;
+      await route.fulfill({ response: stale });
+    });
+    await page.route(
+      '/api/scan-jobs',
+      async (route) => {
+        const started = await route.fetch();
+        hasStartedFirstScan = started.status() === 201;
+        await route.fulfill({ response: started });
+      },
+      { times: 1 },
+    );
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto('/account');
     await page.getByRole('textbox', { name: 'Роль' }).fill('Backend');
@@ -85,19 +111,23 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
     await page.getByRole('button', { name: 'Сохранить профиль' }).click();
     const start = page.getByRole('button', { name: 'Найти' });
     const results = page.getByRole('region', { name: 'Вакансии' });
-    await expect(results.getByText('Локальные тестовые данные DOU.')).toBeVisible();
+    await expect.poll(() => hasInitialSnapshot).toBe(true);
+    await expect(results.getByText('Загружаем вакансии…')).toBeVisible();
 
-    async function startScan() {
+    async function startScan(afterStart?: () => void) {
       const queued = page.waitForResponse(
         (response) =>
           response.url().endsWith('/api/scan-jobs') && response.request().method() === 'POST',
       );
       await start.click();
       expect((await queued).status()).toBe(201);
+      await expect(start).toBeEnabled();
+      afterStart?.();
       await expect(results.getByText('Поиск поставлен в очередь.')).toBeVisible();
     }
 
-    await startScan();
+    await startScan(releaseInitialResults);
+    await expect(results.getByText('Локальные тестовые данные DOU.')).toBeVisible();
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
     await expect(results.getByText('Поиск завершён.')).toBeVisible();
     const title = results.getByRole('link', { name: 'Backend — синтетическое совпадение DOU' });
@@ -165,6 +195,7 @@ test('shows one fixture result, preserves it on repeat and error, and isolates t
     await expect(results.getByText('Запустите поиск из сохранённого профиля.')).toBeVisible();
     await expect(title).toHaveCount(0);
   } finally {
+    releaseInitialResults();
     try {
       await pool.execute(
         'DELETE uv FROM user_vacancies uv JOIN users u ON u.id = uv.user_id WHERE u.email = ?',

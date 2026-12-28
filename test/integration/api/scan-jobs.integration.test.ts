@@ -798,6 +798,51 @@ test('checks the task lease on every write and rolls back an incomplete sighting
   }
 });
 
+test('records only one global insertion for competing tasks on independent connections', async () => {
+  const fixture = await prepareDouFixture();
+  const firstOwner = await register();
+  const secondOwner = await register();
+  const firstJob = await startDouJob(firstOwner);
+  const secondJob = await startDouJob(secondOwner);
+  const [match] = fixture.result.matches;
+  if (!match) throw new Error('Expected a matching fixture vacancy');
+  const result = { ...fixture.result, matches: [match] };
+
+  const [first, second] = await Promise.all([pool.getConnection(), pool.getConnection()]);
+  try {
+    const firstStep = await nextScanStep(first, 'first');
+    const secondStep = await nextScanStep(second, 'second');
+    if (firstStep?.kind !== 'claimed' || secondStep?.kind !== 'claimed') {
+      throw new Error('Expected two independently claimed tasks');
+    }
+    expect(
+      await Promise.allSettled([
+        saveScanResults(first, firstStep.claim, result),
+        saveScanResults(second, secondStep.claim, result),
+      ]),
+    ).toEqual([
+      { status: 'fulfilled', value: true },
+      { status: 'fulfilled', value: true },
+    ]);
+    await finishScanClaim(first, firstStep.claim, { kind: 'completed' });
+    await finishScanClaim(second, secondStep.claim, { kind: 'completed' });
+
+    const [rows] = await pool.execute<RowDataPacket[]>(
+      `SELECT v.id, s.is_new_global FROM scan_tasks t
+       JOIN vacancy_sightings s ON s.scan_task_id = t.id
+       JOIN vacancies v ON v.id = s.vacancy_id
+       WHERE t.scan_job_id IN (?, ?) ORDER BY s.is_new_global`,
+      [firstJob.id, secondJob.id],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.is_new_global)).toEqual([0, 1]);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(1);
+  } finally {
+    first.release();
+    second.release();
+  }
+});
+
 test('does not overwrite a newer observation and keeps partial results visible on an identity conflict', async () => {
   const fixture = await prepareDouFixture();
   const owner = await register();

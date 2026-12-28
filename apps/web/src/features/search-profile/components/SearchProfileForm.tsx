@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 
 import { buttonClass, inputClass } from '../../../components/ui/form-styles';
-import { ProfileSessionChanged, saveSearchProfile } from '../search-profile-client';
+import { SessionChanged } from '../../../lib/session-changed';
+import { saveSearchProfile } from '../search-profile-client';
 import {
   searchProfileFields,
   SearchProfileFormSchema,
@@ -57,7 +58,7 @@ export function SearchProfileForm({
       setNotice('saved');
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof ProfileSessionChanged) onSessionChanged();
+      if (error instanceof SessionChanged) onSessionChanged();
       else setNotice('failed');
     } finally {
       request.current = null;

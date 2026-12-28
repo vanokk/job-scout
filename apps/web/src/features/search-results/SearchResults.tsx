@@ -5,8 +5,9 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
 import { buttonClass } from '../../components/ui/form-styles';
-import { ProfileSessionChanged } from '../search-profile/search-profile-client';
-import { fetchSearchResults, searchResultsKey } from './search-results-client';
+import { searchResultsKey } from '../../lib/search-results-query-key';
+import { SessionChanged } from '../../lib/session-changed';
+import { fetchSearchResults } from './search-results-client';
 
 const scanMessages = {
   queued: 'Поиск поставлен в очередь.',
@@ -43,7 +44,7 @@ export function SearchResults({
     },
     retry: false,
   });
-  const sessionChanged = error instanceof ProfileSessionChanged;
+  const sessionChanged = error instanceof SessionChanged;
   useEffect(() => {
     if (sessionChanged) onSessionChanged();
   }, [sessionChanged, onSessionChanged]);

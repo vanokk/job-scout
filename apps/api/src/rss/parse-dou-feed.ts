@@ -6,7 +6,29 @@ import { SaxesParser } from 'saxes';
 export const RSS_MAX_BYTES = 1024 * 1024;
 const MAX_ITEMS = 100;
 const MAX_DEPTH = 32;
+const MAX_DESCRIPTION_HTML_BYTES = 64 * 1024;
 const MAX_SUMMARY_LENGTH = 16_000;
+const DOU_BASE_URL = 'https://jobs.dou.ua/';
+const RSS_URL_ELEMENTS = new Set(['link', 'guid', 'url', 'comments']);
+const URL_ATTRIBUTES = new Set(['href', 'src', 'url', 'action', 'formaction']);
+const PRIVATE_QUERY_PARAMETERS = new Set([
+  'accesstoken',
+  'apikey',
+  'auth',
+  'authorization',
+  'authtoken',
+  'clientsecret',
+  'idtoken',
+  'password',
+  'refreshtoken',
+  'secret',
+  'session',
+  'sessionid',
+  'sessiontoken',
+  'sid',
+  'signature',
+  'token',
+]);
 
 type RssField = 'title' | 'link' | 'description' | 'pubDate';
 type RssItem = Partial<Record<RssField, string>>;
@@ -43,6 +65,7 @@ function readItems(body: string): RssItem[] {
   let channels = 0;
   let item: RssItem | undefined;
   let field: RssField | undefined;
+  let urlText: string | undefined;
 
   reader.on('doctype', () => {
     throw new InvalidRss();
@@ -53,13 +76,16 @@ function readItems(body: string): RssItem[] {
   reader.on('opentag', ({ name, attributes }) => {
     stack.push(name);
     const depth = stack.length;
-    if (depth > MAX_DEPTH || (field && depth > 4)) throw new InvalidRss();
+    if (depth > MAX_DEPTH || (field && depth > 4) || urlText !== undefined) throw new InvalidRss();
     if (depth === 1 && (name !== 'rss' || attributes.version !== '2.0')) throw new InvalidRss();
     if (depth === 2 && name === 'channel' && ++channels > 1) throw new InvalidRss();
-    if (depth === 3 && stack[1] === 'channel' && name === 'item') {
-      if (items.length === MAX_ITEMS) throw new InvalidRss();
+    if (name === 'item') {
+      if (depth !== 3 || stack[1] !== 'channel' || items.length === MAX_ITEMS)
+        throw new InvalidRss();
       item = {};
     }
+    if (RSS_URL_ELEMENTS.has(name)) urlText = '';
+    validateUrlAttributes(attributes);
     if (depth === 4 && item && isRssField(name)) {
       if (item[name] !== undefined) throw new InvalidRss();
       field = name;
@@ -68,10 +94,15 @@ function readItems(body: string): RssItem[] {
   });
   const append = (value: string) => {
     if (item && field) item[field] += value;
+    if (urlText !== undefined) urlText += value;
   };
   reader.on('text', append);
   reader.on('cdata', append);
   reader.on('closetag', () => {
+    if (urlText !== undefined) {
+      validatePublicUrl(urlText);
+      urlText = undefined;
+    }
     if (stack.length === 4) field = undefined;
     if (stack.length === 3 && item) {
       items.push(item);
@@ -89,9 +120,10 @@ function isRssField(value: string): value is RssField {
 }
 
 function normalizeItem(item: RssItem): DouVacancy | undefined {
+  const summary = readSummary(item.description ?? '');
   const title = normalizeSearchText(item.title ?? '');
   const url = normalizeVacancyUrl(item.link?.trim() ?? '', {
-    baseUrl: 'https://jobs.dou.ua/',
+    baseUrl: DOU_BASE_URL,
     trackingParameters: ['utm_source'],
   });
   if (!title || title.length > 255 || !url) return;
@@ -100,7 +132,6 @@ function normalizeItem(item: RssItem): DouVacancy | undefined {
   )?.[1];
   if (!externalId) return;
 
-  const summary = readSummary(item.description ?? '');
   const publishedAt = parsePublishedAt(item.pubDate?.trim() ?? '');
   const urlHash = sha256(url);
   const contentHash = sha256(JSON.stringify([url, title, summary, publishedAt]));
@@ -108,15 +139,20 @@ function normalizeItem(item: RssItem): DouVacancy | undefined {
 }
 
 function readSummary(html: string): string | null {
+  if (Buffer.byteLength(html) > MAX_DESCRIPTION_HTML_BYTES) throw new InvalidRss();
   const chunks: string[] = [];
   const blockTags = new Set(['p', 'div', 'br', 'li', 'ul', 'ol', 'h1', 'h2', 'h3', 'td', 'tr']);
   let hidden = 0;
+  let depth = 0;
   const parser = new Parser({
-    onopentag(name) {
+    onopentag(name, attributes) {
+      if (++depth > MAX_DEPTH) throw new InvalidRss();
+      validateUrlAttributes(attributes);
       if (name === 'script' || name === 'style') hidden += 1;
       if (blockTags.has(name)) chunks.push(' ');
     },
     onclosetag(name) {
+      depth -= 1;
       if (name === 'script' || name === 'style') hidden = Math.max(0, hidden - 1);
       if (blockTags.has(name)) chunks.push(' ');
     },
@@ -126,6 +162,25 @@ function readSummary(html: string): string | null {
   });
   parser.end(html);
   return normalizeSearchText(chunks.join('')).slice(0, MAX_SUMMARY_LENGTH) || null;
+}
+
+function validateUrlAttributes(attributes: Record<string, string>): void {
+  for (const [name, value] of Object.entries(attributes)) {
+    if (URL_ATTRIBUTES.has(name.slice(name.lastIndexOf(':') + 1))) validatePublicUrl(value);
+  }
+}
+
+function validatePublicUrl(input: string): void {
+  const url = URL.parse(input.trim(), DOU_BASE_URL);
+  if (url?.username || url?.password) throw new InvalidRss();
+  // A malformed vacancy URL is still present in the raw feed that will be cached.
+  const rawSearch = /\?[^#]*|#/.exec(input)?.[0];
+  const parameters = url?.searchParams ?? new URLSearchParams(rawSearch);
+  for (const name of parameters.keys()) {
+    if (PRIVATE_QUERY_PARAMETERS.has(name.toLowerCase().replace(/[-_]/gu, ''))) {
+      throw new InvalidRss();
+    }
+  }
 }
 
 function parsePublishedAt(value: string): Date | null {

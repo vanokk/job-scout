@@ -51,7 +51,13 @@ export async function publishDouCache(
   signal: AbortSignal,
 ): Promise<void> {
   const previous = await readValidCache(path);
-  if (previous && previous.observedAt >= observedAt.getTime()) return;
+  if (
+    previous &&
+    previous.fetchedAt <= fetchedAt.getTime() &&
+    previous.observedAt >= observedAt.getTime()
+  ) {
+    return;
+  }
 
   const temporary = path + '.' + randomUUID() + '.tmp';
   signal.throwIfAborted();

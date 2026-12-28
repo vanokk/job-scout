@@ -1,9 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useLayoutEffect, useRef, useState } from 'react';
 
-import { searchResultsKey } from '../search-results/search-results-client';
+import { searchResultsKey } from '../../lib/search-results-query-key';
+import { SessionChanged } from '../../lib/session-changed';
 import { startScanJob } from './scan-job-client';
-import { ProfileSessionChanged } from './search-profile-client';
 
 const messages = {
   profile_unavailable: 'Сохранённый профиль недоступен. Обновите страницу.',
@@ -47,13 +47,16 @@ export function useStartScan(
       if (controller.signal.aborted) return;
       pending.current = null;
       if (result === 'started') {
-        void queryClient.invalidateQueries({ queryKey: searchResultsKey(userId) });
+        const filters = { queryKey: searchResultsKey(userId), exact: true };
+        // A pending initial read can still contain the state before this scan existed.
+        await queryClient.cancelQueries(filters);
+        void queryClient.invalidateQueries(filters);
       } else {
         setNotice(result);
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof ProfileSessionChanged) onSessionChanged();
+      if (error instanceof SessionChanged) onSessionChanged();
       else setNotice('unavailable');
     } finally {
       request.current = null;

@@ -44,6 +44,8 @@ test.each([
   '<rss version="2.0"/>',
   '<rss version="1.0"><channel/></rss>',
   '<rss version="2.0"><channel/><channel/></rss>',
+  '<rss version="2.0"><channel/>' + item + '</rss>',
+  feed('<wrapper>' + item + '</wrapper>'),
   feed('<item><title>Backend'),
   feed('<item><title>x</title><title>y</title></item>'),
   feed(item.repeat(101)),
@@ -60,6 +62,46 @@ test('accepts a structurally valid empty RSS feed and skips isolated invalid ite
   expect(parseDouFeed(feed('<item><title> </title></item>' + item))).toHaveLength(1);
 });
 
+test.each(['access_token', 'token', 'API-Key', '%73ession', 'session_id'])(
+  'rejects the entire feed when one link contains a private %s parameter',
+  (parameter) => {
+    const privateItem = item.replace('/123/', '/124/?' + parameter + '=private');
+    expect(() => parseDouFeed(feed(item + privateItem))).toThrow(InvalidRss);
+  },
+);
+
+test('rejects private credentials in other RSS URL fields and HTML links before caching', () => {
+  expect(() => parseDouFeed(feed('<link>/feed?token=private</link>' + item))).toThrow(InvalidRss);
+  const withGuid = item.replace('</item>', '<guid>/listing?api_key=private</guid></item>');
+  expect(() => parseDouFeed(feed(withGuid))).toThrow(InvalidRss);
+  const withPrivateUrl = item.replace(
+    '/companies/example/',
+    'https://user:pass@jobs.dou.ua/companies/example/',
+  );
+  expect(() => parseDouFeed(feed(withPrivateUrl + item))).toThrow(InvalidRss);
+  const withHtml = item.replace(
+    '</item>',
+    '<description><![CDATA[<a href="?session=private">A</a>]]></description></item>',
+  );
+  expect(() => parseDouFeed(feed(withHtml + item))).toThrow(InvalidRss);
+  const malformed = item.replace(
+    '/companies/example/vacancies/123/',
+    'https://[broken/?token=private',
+  );
+  expect(() => parseDouFeed(feed(malformed + item))).toThrow(InvalidRss);
+});
+
+test('rejects an oversized description and deep HTML inside CDATA', () => {
+  const withHtml = (html: string) =>
+    item.replace('</item>', '<description><![CDATA[' + html + ']]></description></item>');
+  const maxBytes = 'я'.repeat(32 * 1024);
+  const nested = '<div>'.repeat(32) + 'A' + '</div>'.repeat(32);
+  expect(parseDouFeed(feed(withHtml(maxBytes)))).toHaveLength(1);
+  expect(() => parseDouFeed(feed(withHtml(maxBytes + 'A')))).toThrow(InvalidRss);
+  expect(parseDouFeed(feed(withHtml(nested)))).toMatchObject([{ summary: 'A' }]);
+  expect(() => parseDouFeed(feed(withHtml('<div>' + nested + '</div>')))).toThrow(InvalidRss);
+});
+
 test('keeps the order and spelling of retained URL parameters, path and fragment', () => {
   const rules = { baseUrl: 'https://jobs.dou.ua/', trackingParameters: ['utm_source'] };
   const expected = 'https://jobs.dou.ua/Case/42/?id=A%20B&id=2&flag#anchor';
@@ -70,6 +112,11 @@ test('keeps the order and spelling of retained URL parameters, path and fragment
     ),
   ).toBe(expected);
   expect(normalizeVacancyUrl(expected, rules)).toBe(expected);
+  const withQuestionMarks = 'https://jobs.dou.ua/Case/42/???p=a&?utm_source=public&id=2';
+  expect(normalizeVacancyUrl(withQuestionMarks + '&utm_source=tracking', rules)).toBe(
+    withQuestionMarks,
+  );
+  expect(normalizeVacancyUrl(withQuestionMarks, rules)).toBe(withQuestionMarks);
   expect(normalizeVacancyUrl('/Case/42', rules)).toBe('https://jobs.dou.ua/Case/42');
   for (const url of [
     'https://jobs.dou.ua@attacker.test/Case/42',

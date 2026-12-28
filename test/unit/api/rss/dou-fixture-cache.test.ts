@@ -75,3 +75,15 @@ test('leaves the previous valid file intact when publication is aborted', async 
   ).rejects.toMatchObject({ name: 'AbortError' });
   expect((await readDouCache(path, next))?.vacancies).toHaveLength(2);
 });
+
+test('replaces an invalid future-dated cache record with the current observation', async () => {
+  const path = await temporaryCache();
+  const body = await readFile('fixtures/rss/dou.xml', 'utf8');
+  const future = new Date(base.getTime() + 60_000);
+  await publishDouCache(path, '<rss version="2.0"><channel/></rss>', future, future, signal);
+  expect(await readDouCache(path, base)).toBeUndefined();
+
+  await publishDouCache(path, body, base, base, signal);
+  expect((await readDouCache(path, base))?.observedAt).toEqual(base);
+  expect((await readDouCache(path, base))?.vacancies).toHaveLength(2);
+});

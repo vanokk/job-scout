@@ -10,12 +10,14 @@ export function normalizeVacancyUrl(
   if (url.hostname !== base.hostname || url.port || url.username || url.password) return;
 
   // Preserve order, multiplicity and original escaping of unrecognized parameters.
-  url.search = url.search
+  const search = url.search
     .slice(1)
     .split('&')
-    .filter(
-      (entry) => !rules.trackingParameters.some((name) => new URLSearchParams(entry).has(name)),
-    )
+    .filter((entry) => {
+      const parameter = new URLSearchParams('?' + entry);
+      return !rules.trackingParameters.some((name) => parameter.has(name));
+    })
     .join('&');
+  url.search = search ? '?' + search : '';
   return url.href.length <= 2048 ? url.href : undefined;
 }
