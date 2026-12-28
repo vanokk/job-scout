@@ -1,0 +1,7 @@
+[agents]
+max_concurrent_threads_per_session = 3
+max_depth = 1
+
+[features]
+# Codex CLI 0.180.0 enforces agents.max_depth in V1.
+multi_agent_v2 = false
