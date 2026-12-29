@@ -35,10 +35,9 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
     status: 'interesting',
   };
 
-  let failNext = true;
+  let unavailable = true;
   await page.route(/\/api\/search-results(?:\?|$)/, async (route) => {
-    if (failNext) {
-      failNext = false;
+    if (unavailable) {
       return route.fulfill({ status: 503 });
     }
 
@@ -65,6 +64,7 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
   await page.goto('/account');
   const results = page.getByRole('region', { name: 'Вакансии' });
   await expect(results.getByRole('alert')).toHaveText('Не удалось загрузить результаты поиска.');
+  unavailable = false;
   await results.getByRole('button', { name: 'Повторить загрузку вакансий' }).click();
   const history = results.getByText('История поиска', { exact: true });
   await history.click();
