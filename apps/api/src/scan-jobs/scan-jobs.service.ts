@@ -9,7 +9,7 @@ import type { ScanJob } from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import { hasDatabaseErrorCode } from '../database/retry-transaction';
-import { fixtureMode, sourceForFixture } from '../rss/rss-mode';
+import { fixtureMode, sourcesForFixtures } from '../rss/rss-mode';
 import type { FixtureMode } from '../rss/rss-mode';
 import { createSearchProfileSnapshot } from '../search-profile/search-profile-snapshot';
 import { SearchProfileService } from '../search-profile/search-profile.service';
@@ -87,7 +87,10 @@ export class ScanJobsService {
     codes: readonly string[],
     mode?: FixtureMode,
   ) {
-    if (mode) codes = codes.filter((code) => code === sourceForFixture(mode));
+    if (mode) {
+      const available: readonly string[] = sourcesForFixtures(mode);
+      codes = codes.filter((code) => available.includes(code));
+    }
     if (codes.length === 0) return [];
     const [rows] = await connection.execute<SourceRow[]>(
       `SELECT id, code FROM sources WHERE code IN (${codes.map(() => '?').join(', ')}) AND enabled = ?
