@@ -3,8 +3,9 @@ import { SearchProfileSchema } from '@job-scout/shared';
 import type { SearchCriteria, SearchProfile } from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
+import { DOU_SOURCE, fixtureMode, sourceForFixture } from '../rss/rss-mode';
+
 const DEFAULT_PROFILE_NAME = 'Основной поиск';
-const DEFAULT_SOURCE_CODE = 'dou';
 
 type SearchProfileRow = RowDataPacket & {
   id: string;
@@ -57,11 +58,13 @@ export class SearchProfileService {
       return { ...current, criteria };
     }
 
+    const mode = fixtureMode();
+    const source = mode ? sourceForFixture(mode) : DOU_SOURCE;
     await connection.execute(
       `INSERT INTO search_profiles (user_id, name, role, required_technologies, excluded_keywords,
         enabled_sources, levels, excluded_technologies, required_keywords, work_formats, regions)
        VALUES (?, ?, ?, ?, ?, JSON_ARRAY(?), JSON_ARRAY(), JSON_ARRAY(), JSON_ARRAY(), JSON_ARRAY(), JSON_ARRAY())`,
-      [userId, DEFAULT_PROFILE_NAME, ...fields, DEFAULT_SOURCE_CODE],
+      [userId, DEFAULT_PROFILE_NAME, ...fields, source],
     );
     const stored = await this.findActive(connection, userId);
     if (!stored) throw new Error('Search profile was not saved');

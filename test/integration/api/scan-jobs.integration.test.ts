@@ -24,8 +24,11 @@ import {
   cacheLocation,
   RSS_CACHE_TTL_MS,
 } from '../../../apps/api/src/rss/dou-fixture-cache';
-import { createDouFixtureHandler } from '../../../apps/api/src/rss/dou-fixture-handler';
-import { parseDouFeed, sha256 } from '../../../apps/api/src/rss/parse-dou-feed';
+import {
+  createDouFixtureHandler,
+  createFixtureHandler,
+} from '../../../apps/api/src/rss/dou-fixture-handler';
+import { parseDjinniFeed, parseDouFeed, sha256 } from '../../../apps/api/src/rss/parse-dou-feed';
 import type { DouVacancy } from '../../../apps/api/src/rss/parse-dou-feed';
 import {
   acceptFixtureSource,
@@ -1007,6 +1010,53 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
   });
 });
 
+test('imports Djinni fixtures with source-scoped IDs and a separate cache', async () => {
+  const dou = await prepareDouFixture();
+  const owner = await register();
+  const douJob = await startDouJob(owner);
+  expect(await runScanPass(pool, dou.handler)).toMatchObject({ failures: [] });
+  const externalIds = dou.vacancies.map(({ externalId }) => externalId);
+  const djinni = await prepareRssFixture('djinni', externalIds);
+  const newOwner = await register();
+  expect(await saveProfile(newOwner)).toMatchObject({ enabledSources: ['djinni'] });
+  const [matching] = djinni.vacancies;
+  if (!matching) throw new Error('Expected a matching Djinni fixture vacancy');
+  await allowNextScan(owner.id);
+  const job = await startFixtureJob(owner, ['dou', 'djinni']);
+  const snapshot = (await jobs(owner.id)).find(({ id }) => id === job.id)?.profile_snapshot;
+  expect(typeof snapshot === 'string' ? JSON.parse(snapshot) : snapshot).toMatchObject({
+    version: 3,
+    mode: 'djinni_fixture',
+    sources: ['djinni'],
+  });
+  expect(await runScanPass(pool, djinni.handler)).toMatchObject({ failures: [] });
+  expect(await tasks(job.id)).toMatchObject([
+    { code: 'djinni', status: 'completed', found_count: 2, matched_count: 1, new_count: 1 },
+  ]);
+  expect(await tasks(douJob.id)).toMatchObject([{ code: 'dou', status: 'completed' }]);
+  expect((await searchResults(owner)).vacancies).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ source: 'DOU', url: dou.vacancies[0]?.url }),
+      expect.objectContaining({ source: 'Djinni', url: matching.url }),
+    ]),
+  );
+  const [catalog] = await pool.execute<RowDataPacket[]>(
+    'SELECT s.code FROM vacancies v JOIN sources s ON s.id = v.source_id WHERE v.external_id = ? ORDER BY s.code',
+    [matching.externalId],
+  );
+  expect(catalog).toEqual([{ code: 'djinni' }, { code: 'dou' }]);
+  expect(await cacheLocation(dou.paths.cache, 'djinni_fixture')).not.toBe(
+    await cacheLocation(dou.paths.cache),
+  );
+  await writeFile(djinni.paths.source, '<invalid');
+  await allowNextScan(owner.id);
+  const repeat = await startFixtureJob(owner);
+  expect(await runScanPass(pool, djinni.handler)).toMatchObject({ failures: [] });
+  expect(await tasks(repeat.id)).toMatchObject([
+    { found_count: 2, matched_count: 1, new_count: 0 },
+  ]);
+});
+
 test('limits owner history to ten scans while detecting older active scans independently of vacancy filters', async () => {
   const owner = await register();
   const other = await register();
@@ -1301,20 +1351,29 @@ test('does not overwrite a newer observation and keeps partial results visible o
   });
 });
 
-async function prepareDouFixture() {
-  const original = await fixtureSource();
+function prepareDouFixture() {
+  return prepareRssFixture('dou');
+}
+
+async function prepareRssFixture(code: 'dou' | 'djinni', externalIds?: string[]) {
+  const original = await fixtureSource(code);
   if (original.enabled || original.hasActiveLease) {
-    throw new Error('Fixture integration requires a disabled and idle DOU source');
+    throw new Error('Fixture integration requires a disabled and idle source');
   }
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'job-scout-integration-')));
-  const paths = { source: join(directory, 'dou.xml'), cache: join(directory, 'cache') };
+  const paths = { source: join(directory, code + '.xml'), cache: join(directory, 'cache') };
   const id = String(randomInt(1_000_000_000, 10_000_000_000)) + Date.now().toString().slice(-5);
-  const ids = [id + '01', id + '02', id + '03'];
+  const first = externalIds?.[0] ?? id + '01';
+  const second = externalIds?.[1] ?? id + '02';
+  const third = id + '03';
+  const cleanPrevious = cleanFixture;
   cleanFixture = async () => {
     try {
       await pool.execute('DELETE FROM vacancies WHERE source_id = ? AND external_id IN (?, ?, ?)', [
         original.id,
-        ...ids,
+        first,
+        second,
+        third,
       ]);
       await pool.execute(
         'UPDATE sources SET last_fetched_at = ?, next_allowed_at = ?, fetch_locked_until = ?, fetch_lease_token = ? WHERE id = ?',
@@ -1328,24 +1387,30 @@ async function prepareDouFixture() {
       );
     } finally {
       await rm(directory, { recursive: true, force: true });
+      await cleanPrevious?.();
     }
   };
-  process.env.RSS_SOURCE_MODE = 'dou_fixture';
+  process.env.RSS_SOURCE_MODE = code === 'dou' ? 'dou_fixture' : 'djinni_fixture';
   await pool.execute(
     'UPDATE sources SET last_fetched_at = NULL, next_allowed_at = NULL, fetch_locked_until = NULL, fetch_lease_token = NULL WHERE id = ?',
     [original.id],
   );
-  const buffer = await readFile('fixtures/rss/dou.xml', 'utf8');
-  const body = buffer
-    .replaceAll('99000000000000001', id + '01')
-    .replaceAll('99000000000000002', id + '02');
+  const buffer = await readFile(`fixtures/rss/${code}.xml`, 'utf8');
+  const [firstFixtureId, secondFixtureId] =
+    code === 'dou'
+      ? ['99000000000000001', '99000000000000002']
+      : ['99000000000000003', '99000000000000004'];
+  const body = buffer.replaceAll(firstFixtureId, first).replaceAll(secondFixtureId, second);
   await writeFile(paths.source, body, { mode: 0o600 });
-  const vacancies = parseDouFeed(body);
+  const vacancies = (code === 'dou' ? parseDouFeed : parseDjinniFeed)(body);
   return {
     paths,
     body,
-    thirdId: id + '03',
-    handler: createDouFixtureHandler(pool, paths),
+    thirdId: third,
+    handler:
+      code === 'dou'
+        ? createDouFixtureHandler(pool, paths)
+        : createFixtureHandler(pool, 'djinni_fixture', paths),
     vacancies,
     result: {
       observedAt: new Date(),
@@ -1354,7 +1419,7 @@ async function prepareDouFixture() {
   };
 }
 
-async function fixtureSource() {
+async function fixtureSource(code = 'dou') {
   const [[source]] = await pool.execute<
     (RowDataPacket & {
       id: string;
@@ -1366,14 +1431,19 @@ async function fixtureSource() {
       hasActiveLease: number | null;
     })[]
   >(
-    "SELECT *, fetch_locked_until > UTC_TIMESTAMP(3) AS hasActiveLease FROM sources WHERE code = 'dou'",
+    'SELECT *, fetch_locked_until > UTC_TIMESTAMP(3) AS hasActiveLease FROM sources WHERE code = ?',
+    [code],
   );
-  if (!source) throw new Error('DOU fixture source missing');
+  if (!source) throw new Error('Fixture source missing');
   return source;
 }
 
-async function startDouJob(owner: Session) {
-  const profile = await saveProfile(owner, undefined, {
+function startDouJob(owner: Session) {
+  return startFixtureJob(owner);
+}
+
+async function startFixtureJob(owner: Session, codes?: string[]) {
+  const profile = await saveProfile(owner, codes, {
     role: 'Backend',
     requiredTechnologies: ['TypeScript'],
     excludedKeywords: ['учебный'],

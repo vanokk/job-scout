@@ -5,52 +5,64 @@ import { join } from 'node:path';
 
 import { hasDatabaseErrorCode } from '../database/retry-transaction';
 import { InvalidRss, parseDouFeed, RSS_MAX_BYTES, sha256 } from './parse-dou-feed';
-import type { DouVacancy } from './parse-dou-feed';
+import type { RssVacancy } from './parse-dou-feed';
 import { DOU_FIXTURE_MODE } from './rss-mode';
+import type { FixtureMode } from './rss-mode';
 
 export const RSS_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_CACHE_BYTES = 6 * RSS_MAX_BYTES + 1024;
 const CACHE_FORMAT = 1;
-export const CACHE_FILE =
-  sha256(JSON.stringify({ mode: DOU_FIXTURE_MODE })).toString('hex') + '.json';
+export const CACHE_FILE = cacheFilename(DOU_FIXTURE_MODE);
+
+function cacheFilename(mode: FixtureMode) {
+  return sha256(JSON.stringify({ mode })).toString('hex') + '.json';
+}
 
 type CacheRecord = { body: string; observedAt: number; fetchedAt: number };
-export type DouFeed = { vacancies: DouVacancy[]; observedAt: Date };
+export type FixtureFeed = { vacancies: RssVacancy[]; observedAt: Date };
 
-export async function cacheLocation(directory: string): Promise<string> {
+export async function cacheLocation(
+  directory: string,
+  mode: FixtureMode = DOU_FIXTURE_MODE,
+): Promise<string> {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const dir = await lstat(directory);
   if (!dir.isDirectory() || (dir.mode & 0o077) !== 0 || (await realpath(directory)) !== directory) {
     throw new Error('RSS cache directory must be private');
   }
-  return join(directory, CACHE_FILE);
+  return join(directory, cacheFilename(mode));
 }
 
-export async function readDouCache(path: string, now: Date): Promise<DouFeed | undefined> {
-  const record = await readValidCache(path);
+export async function readFixtureCache(
+  path: string,
+  now: Date,
+  parseFeed = parseDouFeed,
+): Promise<FixtureFeed | undefined> {
+  const record = await readValidCache(path, parseFeed);
   if (record && record.fetchedAt > now.getTime()) return;
   if (!record || now.getTime() - record.fetchedAt >= RSS_CACHE_TTL_MS) return;
   return { vacancies: record.vacancies, observedAt: new Date(record.observedAt) };
 }
 
-async function readValidCache(path: string) {
+async function readValidCache(path: string, parseFeed: typeof parseDouFeed) {
   const record = await readCacheRecord(path);
   if (!record) return;
   try {
-    return { ...record, vacancies: parseDouFeed(record.body) };
+    return { ...record, vacancies: parseFeed(record.body) };
   } catch (error) {
     if (!(error instanceof InvalidRss)) throw error;
   }
 }
 
-export async function publishDouCache(
+export async function publishFixtureCache(
   path: string,
   body: string,
   observedAt: Date,
   fetchedAt: Date,
   signal: AbortSignal,
+  parseFeed = parseDouFeed,
 ): Promise<void> {
-  const previous = await readValidCache(path);
+  const previous = await readValidCache(path, parseFeed);
   if (
     previous &&
     previous.fetchedAt <= fetchedAt.getTime() &&

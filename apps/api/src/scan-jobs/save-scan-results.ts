@@ -1,12 +1,12 @@
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import { hasDatabaseErrorCode } from '../database/retry-transaction';
-import type { DouVacancy } from '../rss/parse-dou-feed';
-import { DOU_SOURCE } from '../rss/rss-mode';
+import type { RssVacancy } from '../rss/parse-dou-feed';
+import { DJINNI_SOURCE, DOU_SOURCE } from '../rss/rss-mode';
 import { withActiveScanClaim } from './scan-queue';
 import type { ScanClaim } from './scan-queue';
 
-type ScanMatch = { vacancy: DouVacancy; matchesProfile: boolean };
+type ScanMatch = { vacancy: RssVacancy; matchesProfile: boolean };
 export type PreparedScanResults = { matches: ScanMatch[]; observedAt: Date };
 
 type VacancyRow = RowDataPacket & {
@@ -49,7 +49,9 @@ async function saveSighting(
   observedAt: Date,
   now: Date,
 ): Promise<void> {
-  if (claim.sourceCode !== DOU_SOURCE) throw new VacancyIdentityConflict();
+  if (claim.sourceCode !== DOU_SOURCE && claim.sourceCode !== DJINNI_SOURCE) {
+    throw new VacancyIdentityConflict();
+  }
   const global = await upsertVacancy(connection, claim.sourceId, vacancy, observedAt);
   const [existing] = await connection.execute<RowDataPacket[]>(
     'SELECT vacancy_id FROM vacancy_sightings WHERE scan_task_id = ? AND vacancy_id = ?',
@@ -81,7 +83,7 @@ async function assertLeaseStillCurrent(
 async function upsertVacancy(
   connection: PoolConnection,
   sourceId: string,
-  vacancy: DouVacancy,
+  vacancy: RssVacancy,
   observedAt: Date,
 ): Promise<{ id: string; isNew: boolean }> {
   let existing = await findVacancy(connection, sourceId, vacancy);
@@ -121,7 +123,7 @@ async function upsertVacancy(
   return { id: existing.id, isNew: false };
 }
 
-function rssFields(vacancy: DouVacancy) {
+function rssFields(vacancy: RssVacancy) {
   return [
     vacancy.url,
     vacancy.url,
@@ -133,7 +135,7 @@ function rssFields(vacancy: DouVacancy) {
   ];
 }
 
-async function findVacancy(connection: PoolConnection, sourceId: string, vacancy: DouVacancy) {
+async function findVacancy(connection: PoolConnection, sourceId: string, vacancy: RssVacancy) {
   const columns = 'id, source_id, external_id, normalized_url, last_seen_at';
   const [[byUrl]] = await connection.execute<VacancyRow[]>(
     `SELECT ${columns} FROM vacancies WHERE url_hash = ? FOR UPDATE WAIT 2`,

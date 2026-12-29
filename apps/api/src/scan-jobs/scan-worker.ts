@@ -113,7 +113,7 @@ async function persistOutcome(
 
 async function handleClaim(claim: ScanClaim, handler?: ScanTaskHandler): Promise<HandlerOutcome> {
   const snapshot = readSnapshot(claim.profileSnapshot);
-  const isFixture = snapshot?.version === 2;
+  const isFixture = snapshot !== undefined && snapshot.version !== 1;
   if (claim.isSourceEnabled === isFixture) {
     return { kind: 'failed', errorCode: 'source_disabled' };
   }

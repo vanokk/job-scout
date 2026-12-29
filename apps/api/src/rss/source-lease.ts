@@ -5,6 +5,7 @@ import { databaseNow } from '../database/database-clock';
 import { scanTransaction } from '../database/retry-transaction';
 import { LEASE_MS } from '../scan-jobs/scan-worker-policy';
 import { DOU_SOURCE } from './rss-mode';
+import type { FixtureSource } from './rss-mode';
 
 type SourceRow = RowDataPacket & {
   enabled: number;
@@ -23,9 +24,10 @@ type Reservation =
 export function reserveFixtureSource(
   connection: PoolConnection,
   sourceId: string,
+  sourceCode: FixtureSource = DOU_SOURCE,
 ): Promise<Reservation> {
   return scanTransaction(connection, async () => {
-    const source = await lockSource(connection, sourceId);
+    const source = await lockSource(connection, sourceId, sourceCode);
     if (!source || source.enabled) return { kind: 'disabled' };
     const now = await databaseNow(connection);
     const availableAt = Math.max(
@@ -54,9 +56,10 @@ export function acceptFixtureSource(
   connection: PoolConnection,
   sourceId: string,
   lease: SourceLease,
+  sourceCode: FixtureSource = DOU_SOURCE,
 ): Promise<Date | undefined> {
   return scanTransaction(connection, async () => {
-    const source = await lockSource(connection, sourceId);
+    const source = await lockSource(connection, sourceId, sourceCode);
     const fetchedAt = await databaseNow(connection);
     if (
       !source ||
@@ -89,11 +92,11 @@ export async function releaseFixtureSource(
   );
 }
 
-async function lockSource(connection: PoolConnection, sourceId: string) {
+async function lockSource(connection: PoolConnection, sourceId: string, sourceCode: FixtureSource) {
   const [rows] = await connection.execute<SourceRow[]>(
     `SELECT enabled, min_interval_seconds, next_allowed_at, fetch_locked_until, fetch_lease_token
      FROM sources WHERE id = ? AND code = ? FOR UPDATE WAIT 2`,
-    [sourceId, DOU_SOURCE],
+    [sourceId, sourceCode],
   );
   return rows[0];
 }

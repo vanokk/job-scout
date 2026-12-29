@@ -5,28 +5,52 @@ import { databaseNow } from '../database/database-clock';
 import type { ScanTaskHandler } from '../scan-jobs/scan-worker';
 import type { AttemptOutcome } from '../scan-jobs/scan-worker-policy';
 import { matchesSearchCriteria } from '../search-profile/matches-search-criteria';
-import { cacheLocation, publishDouCache, readBoundedUtf8, readDouCache } from './dou-fixture-cache';
-import type { DouFeed } from './dou-fixture-cache';
-import { InvalidRss, parseDouFeed, RSS_MAX_BYTES, sha256 } from './parse-dou-feed';
-import { DOU_SOURCE, isDouFixtureMode } from './rss-mode';
+import {
+  cacheLocation,
+  publishFixtureCache,
+  readBoundedUtf8,
+  readFixtureCache,
+} from './dou-fixture-cache';
+import type { FixtureFeed } from './dou-fixture-cache';
+import { InvalidRss, parseDjinniFeed, parseDouFeed, RSS_MAX_BYTES, sha256 } from './parse-dou-feed';
+import { DOU_FIXTURE_MODE, fixtureMode, sourceForFixture } from './rss-mode';
+import type { FixtureMode } from './rss-mode';
 import { acceptFixtureSource, releaseFixtureSource, reserveFixtureSource } from './source-lease';
 
 const root = resolve(__dirname, '../../../..');
-const defaultPaths = {
-  source: resolve(root, 'fixtures/rss/dou.xml'),
-  cache: resolve(root, 'storage/cache/rss/dou'),
-};
+type FixturePaths = { source: string; cache: string };
+
+function defaultPaths(mode: FixtureMode): FixturePaths {
+  const source = sourceForFixture(mode);
+  return {
+    source: resolve(root, 'fixtures/rss', source + '.xml'),
+    cache: resolve(root, 'storage/cache/rss', source),
+  };
+}
 
 type LoadResult =
-  { kind: 'loaded'; feed: DouFeed } | Exclude<AttemptOutcome, { kind: 'completed' }>;
+  { kind: 'loaded'; feed: FixtureFeed } | Exclude<AttemptOutcome, { kind: 'completed' }>;
 type LockRow = RowDataPacket & { result: number | null };
 
-export function createDouFixtureHandler(pool: Pool, paths = defaultPaths): ScanTaskHandler {
+export function createDouFixtureHandler(pool: Pool, paths?: FixturePaths): ScanTaskHandler {
+  return createFixtureHandler(pool, DOU_FIXTURE_MODE, paths);
+}
+
+export function createFixtureHandler(
+  pool: Pool,
+  mode: FixtureMode,
+  paths = defaultPaths(mode),
+): ScanTaskHandler {
   return async ({ sourceCode, sourceId, snapshot }, signal) => {
-    if (!isDouFixtureMode() || sourceCode !== DOU_SOURCE || snapshot.version !== 2) {
+    if (
+      fixtureMode() !== mode ||
+      sourceCode !== sourceForFixture(mode) ||
+      snapshot.version === 1 ||
+      snapshot.mode !== mode
+    ) {
       return { kind: 'failed', errorCode: 'source_handler_unavailable' };
     }
-    const result = await loadFixture(pool, sourceId, paths, signal);
+    const result = await loadFixture(pool, sourceId, paths, signal, mode);
     if (result.kind !== 'loaded') return result;
     return {
       kind: 'prepared',
@@ -44,10 +68,12 @@ export function createDouFixtureHandler(pool: Pool, paths = defaultPaths): ScanT
 async function loadFixture(
   pool: Pool,
   sourceId: string,
-  paths: typeof defaultPaths,
+  paths: FixturePaths,
   signal: AbortSignal,
+  mode: FixtureMode,
 ): Promise<LoadResult> {
-  const path = await cacheLocation(paths.cache);
+  const path = await cacheLocation(paths.cache, mode);
+  const parseFeed = mode === DOU_FIXTURE_MODE ? parseDouFeed : parseDjinniFeed;
   signal.throwIfAborted();
 
   // The worker can give up its task connection while an aborted file operation unwinds.
@@ -55,7 +81,7 @@ async function loadFixture(
   let canRelease = true;
   try {
     signal.throwIfAborted();
-    const cached = await readDouCache(path, await databaseNow(connection));
+    const cached = await readFixtureCache(path, await databaseNow(connection), parseFeed);
     if (cached) return { kind: 'loaded', feed: cached };
 
     const key = 'job-scout-rss:' + sha256(path).toString('hex').slice(0, 40);
@@ -72,9 +98,17 @@ async function loadFixture(
 
     try {
       signal.throwIfAborted();
-      const updated = await readDouCache(path, await databaseNow(connection));
+      const updated = await readFixtureCache(path, await databaseNow(connection), parseFeed);
       if (updated) return { kind: 'loaded', feed: updated };
-      return await refreshFixture(connection, sourceId, paths.source, path, signal);
+      return await refreshFixture(
+        connection,
+        sourceId,
+        paths.source,
+        path,
+        signal,
+        mode,
+        parseFeed,
+      );
     } finally {
       canRelease = await releaseCacheLock(connection, key);
     }
@@ -98,9 +132,12 @@ async function refreshFixture(
   source: string,
   cache: string,
   signal: AbortSignal,
+  mode: FixtureMode,
+  parseFeed: typeof parseDouFeed,
 ): Promise<LoadResult> {
+  const sourceCode = sourceForFixture(mode);
   signal.throwIfAborted();
-  const reserved = await reserveFixtureSource(connection, sourceId);
+  const reserved = await reserveFixtureSource(connection, sourceId, sourceCode);
   if (reserved.kind === 'deferred') return reserved;
   if (reserved.kind === 'disabled') return { kind: 'failed', errorCode: 'source_disabled' };
   const { lease } = reserved;
@@ -108,13 +145,13 @@ async function refreshFixture(
   try {
     signal.throwIfAborted();
     const body = await readBoundedUtf8(source, RSS_MAX_BYTES);
-    const vacancies = parseDouFeed(body);
+    const vacancies = parseFeed(body);
     signal.throwIfAborted();
-    const fetchedAt = await acceptFixtureSource(connection, sourceId, lease);
+    const fetchedAt = await acceptFixtureSource(connection, sourceId, lease, sourceCode);
     if (!fetchedAt) return { kind: 'retry', errorCode: 'source_error' };
     accepted = true;
 
-    await publishDouCache(cache, body, lease.observedAt, fetchedAt, signal);
+    await publishFixtureCache(cache, body, lease.observedAt, fetchedAt, signal, parseFeed);
     return { kind: 'loaded', feed: { vacancies, observedAt: lease.observedAt } };
   } catch (error) {
     if (error instanceof InvalidRss) return { kind: 'failed', errorCode: 'invalid_rss' };

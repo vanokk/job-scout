@@ -14,7 +14,7 @@ import type {
 } from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
-import { isDouFixtureMode } from '../rss/rss-mode';
+import { fixtureMode } from '../rss/rss-mode';
 
 type VacancyTrackingRow = RowDataPacket &
   Omit<VacancyTracking, 'appliedAt'> & { appliedAt: Date | null };
@@ -79,7 +79,7 @@ export class SearchResultsService {
     );
     const [latest] = scanHistory;
     return {
-      isFixtureMode: isDouFixtureMode(),
+      isFixtureMode: Boolean(fixtureMode()),
       latestScan: latest
         ? {
             id: latest.id,
