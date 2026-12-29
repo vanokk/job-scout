@@ -15,6 +15,9 @@ test('cancels, confirms with the current password and invalidates another tab', 
     data: { email, password, fullName: 'Демо JobScout' },
   });
   expect(registration.status()).toBe(201);
+  const otherTab = await context.newPage();
+  await otherTab.goto('/login');
+  await page.bringToFront();
   await page.goto('/account');
   const section = page.getByRole('region', { name: 'Удаление аккаунта' });
   const open = section.getByRole('button', { name: 'Удалить аккаунт' });
@@ -26,9 +29,6 @@ test('cancels, confirms with the current password and invalidates another tab', 
   await expect(open).toBeFocused();
   await open.click();
   await expect(input).toHaveValue('');
-  const otherTab = await context.newPage();
-  await otherTab.goto('/login');
-  await page.bringToFront();
   await input.fill('incorrect-password');
   let release = () => {};
   const delayed = new Promise<void>((resolve) => {
