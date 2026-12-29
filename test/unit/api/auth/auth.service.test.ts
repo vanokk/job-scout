@@ -1,9 +1,9 @@
-import { expect, test, vi } from 'vitest';
+import { createPool } from 'mysql2/promise';
+import { expect, onTestFinished, test, vi } from 'vitest';
 
 import { hashOpaqueToken, hashPassword } from '../../../../apps/api/src/auth/auth-crypto';
 import { AuthService } from '../../../../apps/api/src/auth/auth.service';
 import { LocalEmailAdapter } from '../../../../apps/api/src/auth/local-email.adapter';
-import type { DatabaseService } from '../../../../apps/api/src/database/database.service';
 
 test.each([
   { title: 'completes the deletion on retry', passwordChanged: false },
@@ -40,8 +40,11 @@ test.each([
     commit: vi.fn(),
     release: vi.fn(),
   };
-  const getConnection = vi.fn().mockResolvedValue(connection);
-  const database = { pool: { getConnection } } as unknown as DatabaseService;
+  const pool = createPool({});
+  const database = { pool, onModuleDestroy: () => pool.end() };
+  onTestFinished(database.onModuleDestroy);
+  const getConnection = vi.spyOn(pool, 'getConnection');
+  vi.mocked(pool.getConnection, { partial: true }).mockResolvedValue(connection);
   const auth = new AuthService(database, new LocalEmailAdapter());
 
   const deletion = auth.deleteAccount(sessionToken, userId, password);
@@ -70,8 +73,8 @@ test.each([
   ]);
   expect(connection.rollback).toHaveBeenCalledTimes(passwordChanged ? 2 : 1);
   expect(connection.commit).toHaveBeenCalledTimes(passwordChanged ? 0 : 1);
-  expect(connection.rollback.mock.invocationCallOrder[0]).toBeLessThan(
-    getConnection.mock.invocationCallOrder[1]!,
-  );
+  const secondCheckout = getConnection.mock.invocationCallOrder[1];
+  if (secondCheckout === undefined) throw new Error('Expected a retry on a new checkout');
+  expect(connection.rollback.mock.invocationCallOrder[0]).toBeLessThan(secondCheckout);
   expect(connection.release).toHaveBeenCalledTimes(2);
 });
