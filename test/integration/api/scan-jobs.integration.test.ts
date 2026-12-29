@@ -11,7 +11,7 @@ import {
   VacancyTrackingSchema,
 } from '@job-scout/shared';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
-import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -251,6 +251,9 @@ test('skips overlapping passes and atomically aggregates distinct sightings and 
     expect(ongoing[0]).toMatchObject({ status: 'running', finished_at: null });
     expect(ongoing[0]?.started_at).toBeInstanceOf(Date);
     expect((await tasks(job.id)).map(({ status }) => status)).toEqual(['running', 'queued']);
+    expect((await searchResults(owner)).scanHistory).toMatchObject([
+      { id: job.id, status: 'running', foundCount: 0, matchedCount: 0, newCount: 0 },
+    ]);
     const overlapping = vi.fn();
     await expect(runScanPass(pool, overlapping)).resolves.toMatchObject({ busy: true, steps: 0 });
     expect(overlapping).not.toHaveBeenCalled();
@@ -273,6 +276,35 @@ test('skips overlapping passes and atomically aggregates distinct sightings and 
   const terminal = await jobs(owner.id);
   expect(terminal[0]?.status).toBe('partial_failed');
   expect(terminal[0]?.finished_at).toBeInstanceOf(Date);
+  expect(await searchResults(owner)).toMatchObject({
+    latestScan: {
+      id: job.id,
+      status: 'partial_failed',
+      matchedCount: 2,
+      errorCode: 'source_error',
+    },
+    scanHistory: [
+      {
+        id: job.id,
+        status: 'partial_failed',
+        createdAt: terminal[0]?.created_at.toISOString(),
+        foundCount: 3,
+        matchedCount: 2,
+        newCount: 1,
+        errorCode: 'source_error',
+      },
+    ],
+  });
+
+  await pool.execute(
+    `UPDATE scan_tasks SET error_code = 'internal_test_code', error_message = 'Private details'
+     WHERE scan_job_id = ? AND status = 'failed'`,
+    [job.id],
+  );
+  expect(await searchResults(owner)).toMatchObject({
+    latestScan: { errorCode: null },
+    scanHistory: [{ errorCode: null }],
+  });
 });
 
 test('backs off and recovers abandoned claims, fences old tokens and finalizes an expired last attempt', async () => {
@@ -857,7 +889,19 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
   const owner = await register();
   const other = await register();
   const job = await startDouJob(owner);
-  expect((await searchResults(owner)).latestScan).toMatchObject({ status: 'queued' });
+  expect(await searchResults(owner)).toMatchObject({
+    latestScan: { status: 'queued' },
+    scanHistory: [
+      {
+        id: job.id,
+        status: 'queued',
+        foundCount: 0,
+        matchedCount: 0,
+        newCount: 0,
+        errorCode: null,
+      },
+    ],
+  });
   expect(await runScanPass(pool, fixture.handler)).toMatchObject({ steps: 1, failures: [] });
   expect((await tasks(job.id))[0]).toMatchObject({
     status: 'completed',
@@ -876,7 +920,11 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
       source: 'DOU',
     },
   ]);
-  expect(await searchResults(other)).toMatchObject({ latestScan: null, vacancies: [] });
+  expect(await searchResults(other)).toMatchObject({
+    latestScan: null,
+    scanHistory: [],
+    vacancies: [],
+  });
   const denied = await fetch(base + '/search-results', {
     headers: { ...sessionHeaders(other), [SEARCH_PROFILE_OWNER_HEADER]: owner.id },
   });
@@ -905,6 +953,10 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
     matched_count: 1,
     new_count: 0,
   });
+  expect((await searchResults(owner)).scanHistory).toMatchObject([
+    { id: repeat.id, status: 'completed', foundCount: 2, matchedCount: 1, newCount: 0 },
+    { id: job.id, status: 'completed', foundCount: 2, matchedCount: 1, newCount: 1 },
+  ]);
   expect(await observedAt(repeat.id)).toEqual(firstSeen);
   expect((await fixtureSource()).last_fetched_at).toEqual(originalFetch);
   expect((await stat(join(fixture.paths.cache, CACHE_FILE))).mtimeMs).toBe(cacheStamp);
@@ -919,7 +971,10 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
   const otherJob = await startDouJob(other);
   expect(await runScanPass(pool, fixture.handler)).toMatchObject({ failures: [] });
   expect((await tasks(otherJob.id))[0]).toMatchObject({ new_count: 1 });
-  expect((await searchResults(other)).vacancies).toMatchObject([{ status: 'new' }]);
+  expect(await searchResults(other)).toMatchObject({
+    scanHistory: [{ id: otherJob.id, status: 'completed', newCount: 1 }],
+    vacancies: [{ status: 'new' }],
+  });
   expect((await fixtureSource()).enabled).toBe(0);
 
   const cachePath = join(fixture.paths.cache, CACHE_FILE);
@@ -935,11 +990,91 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
   );
   await pool.query("UPDATE sources SET next_allowed_at = UTC_TIMESTAMP(3) WHERE code = 'dou'");
   await allowNextScan(owner.id);
-  await startDouJob(owner);
+  const failed = await startDouJob(owner);
   expect(await runScanPass(pool, fixture.handler)).toMatchObject({ failures: ['invalid_rss'] });
-  expect(await searchResults(owner)).toMatchObject({
+  const failedResults = await searchResults(owner);
+  expect(failedResults).toMatchObject({
     latestScan: { status: 'failed', errorCode: 'invalid_rss' },
     vacancies: [{ status: 'applied' }],
+  });
+  expect(failedResults.scanHistory[0]).toMatchObject({
+    id: failed.id,
+    status: 'failed',
+    foundCount: 0,
+    matchedCount: 0,
+    newCount: 0,
+    errorCode: 'invalid_rss',
+  });
+});
+
+test('limits owner history to ten scans while detecting older active scans independently of vacancy filters', async () => {
+  const owner = await register();
+  const other = await register();
+  const profile = await saveProfile(owner);
+  const otherProfile = await saveProfile(other);
+  const oldest = new Date('2026-01-02T03:04:05.000Z');
+  const earlier = new Date('2026-01-02T03:04:05.001Z');
+  const latest = new Date('2026-01-02T03:04:05.002Z');
+  const dates = [latest, oldest, ...Array.from({ length: 10 }, () => earlier)];
+  await pool.execute(
+    `INSERT INTO scan_jobs (user_id, search_profile_id, idempotency_key, profile_snapshot, status, created_at)
+     VALUES ${[...dates, latest].map(() => "(?, ?, ?, JSON_OBJECT(), 'completed', ?)").join(', ')}`,
+    [
+      ...dates.flatMap((date) => [owner.id, profile.id, randomBytes(16), date]),
+      other.id,
+      otherProfile.id,
+      randomBytes(16),
+      latest,
+    ],
+  );
+  const [[first, older, ...rest]] = await pool.execute<(RowDataPacket & { id: string })[]>(
+    'SELECT id FROM scan_jobs WHERE user_id = ? ORDER BY id',
+    [owner.id],
+  );
+  const expected = [first, ...rest.reverse().slice(0, 9)].map(({ id }, index) => ({
+    id,
+    status: 'completed',
+    createdAt: (index === 0 ? latest : earlier).toISOString(),
+    foundCount: 0,
+    matchedCount: 0,
+    newCount: 0,
+    errorCode: null,
+  }));
+
+  await pool.execute("UPDATE scan_jobs SET status = 'queued' WHERE user_id = ? AND id = ?", [
+    owner.id,
+    older.id,
+  ]);
+  const unfiltered = await searchResults(owner);
+  const filtered = await searchResults(owner, '?page=2&status=archived&source=dou');
+  expect(unfiltered.scanHistory).toEqual(expected);
+  expect(filtered.scanHistory).toEqual(expected);
+  expect(unfiltered.hasActiveScans).toBe(true);
+  expect(filtered.hasActiveScans).toBe(true);
+  expect(filtered.latestScan).toEqual({
+    id: first.id,
+    status: 'completed',
+    matchedCount: 0,
+    errorCode: null,
+  });
+  const otherResults = await searchResults(other);
+  expect(otherResults.scanHistory).toHaveLength(1);
+  expect(otherResults.latestScan?.id).not.toBe(first.id);
+  expect(otherResults.hasActiveScans).toBe(false);
+
+  await pool.execute("UPDATE scan_jobs SET status = 'running' WHERE user_id = ? AND id = ?", [
+    owner.id,
+    older.id,
+  ]);
+  expect((await searchResults(owner)).hasActiveScans).toBe(true);
+
+  await pool.execute("UPDATE scan_jobs SET status = 'completed' WHERE user_id = ? AND id = ?", [
+    owner.id,
+    older.id,
+  ]);
+  expect(await searchResults(owner)).toMatchObject({
+    scanHistory: expected,
+    hasActiveScans: false,
   });
 });
 

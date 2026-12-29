@@ -1,7 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { SEARCH_RESULTS_PAGE_SIZE, ScanErrorCodeSchema } from '@job-scout/shared';
+import {
+  SCAN_HISTORY_LIMIT,
+  SEARCH_RESULTS_PAGE_SIZE,
+  ScanErrorCodeSchema,
+} from '@job-scout/shared';
 import type {
-  ScanJob,
+  ScanHistoryEntry,
   SearchResults,
   SearchResultsQuery,
   VacancyResult,
@@ -19,7 +23,14 @@ type VacancyRow = VacancyTrackingRow &
     publishedAt: Date | null;
   };
 type SourceRow = RowDataPacket & SearchResults['sources'][number];
-type TaskRow = RowDataPacket & { matched_count: number; error_code: string | null };
+type ScanHistoryRow = RowDataPacket &
+  Pick<ScanHistoryEntry, 'id' | 'status'> & {
+    createdAt: Date;
+    foundCount: string;
+    matchedCount: string;
+    newCount: string;
+    errorCode: string | null;
+  };
 
 @Injectable()
 export class SearchResultsService {
@@ -57,9 +68,28 @@ export class SearchResultsService {
       [userId],
     );
 
+    const scanHistory = await this.readScanHistory(connection, userId);
+    const [[activity]] = await connection.execute<
+      (RowDataPacket & { hasActiveScans: number | string })[]
+    >(
+      `SELECT EXISTS (
+         SELECT 1 FROM scan_jobs WHERE user_id = ? AND status IN ('queued', 'running')
+       ) AS hasActiveScans`,
+      [userId],
+    );
+    const [latest] = scanHistory;
     return {
       isFixtureMode: isDouFixtureMode(),
-      latestScan: await this.readLatestScan(connection, userId),
+      latestScan: latest
+        ? {
+            id: latest.id,
+            status: latest.status,
+            matchedCount: latest.matchedCount,
+            errorCode: latest.errorCode,
+          }
+        : null,
+      scanHistory,
+      hasActiveScans: Number(activity.hasActiveScans) === 1,
       hasNextPage: rows.length > SEARCH_RESULTS_PAGE_SIZE,
       sources,
       vacancies: rows.slice(0, SEARCH_RESULTS_PAGE_SIZE).map((row) => ({
@@ -98,23 +128,35 @@ export class SearchResultsService {
     return serializeTracking(row);
   }
 
-  private async readLatestScan(connection: PoolConnection, userId: string) {
-    const [[job]] = await connection.execute<(RowDataPacket & ScanJob)[]>(
-      'SELECT id, status FROM scan_jobs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1',
-      [userId],
+  private async readScanHistory(
+    connection: PoolConnection,
+    userId: string,
+  ): Promise<ScanHistoryEntry[]> {
+    const [rows] = await connection.execute<ScanHistoryRow[]>(
+      `SELECT j.id, j.status, j.created_at AS createdAt,
+         COALESCE(SUM(t.found_count), 0) AS foundCount,
+         COALESCE(SUM(t.matched_count), 0) AS matchedCount,
+         COALESCE(SUM(t.new_count), 0) AS newCount,
+         (SELECT e.error_code FROM scan_tasks e WHERE e.scan_job_id = j.id
+          AND e.error_code IS NOT NULL ORDER BY e.id LIMIT 1) AS errorCode
+       FROM (
+         SELECT id, status, created_at FROM scan_jobs WHERE user_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT ?
+       ) j
+       LEFT JOIN scan_tasks t ON t.scan_job_id = j.id
+       GROUP BY j.id, j.status, j.created_at
+       ORDER BY j.created_at DESC, j.id DESC`,
+      [userId, SCAN_HISTORY_LIMIT],
     );
-    if (!job) return null;
-    const [tasks] = await connection.execute<TaskRow[]>(
-      'SELECT matched_count, error_code FROM scan_tasks WHERE scan_job_id = ? ORDER BY id',
-      [job.id],
-    );
-    const error = tasks.find(({ error_code }) => error_code !== null)?.error_code;
-    return {
-      id: job.id,
-      status: job.status,
-      matchedCount: tasks.reduce((sum, task) => sum + task.matched_count, 0),
-      errorCode: ScanErrorCodeSchema.safeParse(error).data ?? null,
-    };
+    return rows.map(({ id, status, createdAt, foundCount, matchedCount, newCount, errorCode }) => ({
+      id,
+      status,
+      createdAt: createdAt.toISOString(),
+      foundCount: Number(foundCount),
+      matchedCount: Number(matchedCount),
+      newCount: Number(newCount),
+      errorCode: ScanErrorCodeSchema.safeParse(errorCode).data ?? null,
+    }));
   }
 }
 

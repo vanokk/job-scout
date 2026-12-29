@@ -136,6 +136,16 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     await expect(results.getByText('Локальные тестовые данные DOU.')).toBeVisible();
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
     await expect(results.getByText('Поиск завершён.')).toBeVisible();
+    const history = results.getByText('История поиска', { exact: true });
+    await history.focus();
+    await history.press('Enter');
+    const runs = results.getByRole('list', { name: 'Запуски поиска' }).getByRole('listitem');
+    await expect(runs).toHaveCount(1);
+    await expect(runs.first()).toContainText('Найдено 2');
+    await expect(runs.first()).toContainText('Подходящих 1');
+    await expect(runs.first()).toContainText('Новых 1');
+    await expect(runs.first().locator('time')).toHaveAttribute('datetime', /Z$/);
+    await history.press('Enter');
     const title = results.getByRole('link', { name: 'Backend — синтетическое совпадение DOU' });
     const card = results.getByRole('listitem');
     const originalUrl = 'https://jobs.dou.ua/companies/jobscout-fixture/vacancies/' + id + '01/';
@@ -283,6 +293,10 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
       [email],
     );
     expect(personal?.note).toBe(finalNote);
+    await history.click();
+    await expect(runs).toHaveCount(2);
+    await expect(runs.first()).toContainText('Новых 0');
+    await expect(runs.last()).toContainText('Новых 1');
 
     await pool.execute(
       `UPDATE scan_jobs j JOIN users u ON u.id = j.user_id
@@ -302,6 +316,8 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
       failures: ['invalid_rss'],
     });
     await expect(results.getByRole('alert')).toContainText('Лента RSS повреждена');
+    await expect(runs.first()).toContainText('Лента RSS повреждена');
+    await expect(runs).toHaveCount(3);
     await expect(title).toBeVisible();
     await page.reload();
     await expect(statusText('Отклик отправлен')).toBeVisible();

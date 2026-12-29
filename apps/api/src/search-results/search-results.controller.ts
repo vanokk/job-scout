@@ -50,7 +50,7 @@ export class SearchResultsController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'Read a page of vacancies and the current scan for the signed-in user' })
+  @ApiOperation({ summary: 'Read a page of vacancies and recent scans for the signed-in user' })
   @ApiQuery({ name: 'page', type: Number, required: false })
   @ApiQuery({ name: 'status', type: String, required: false })
   @ApiQuery({ name: 'source', type: String, required: false })
