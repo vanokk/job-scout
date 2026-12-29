@@ -5,6 +5,7 @@ import { useCallback, useLayoutEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
+import { DeleteAccount } from './DeleteAccount';
 import { LogoutButton } from './LogoutButton';
 import { fetchAuthSession, subscribeToAuthSessionChanges } from '../auth-client';
 import { authButtonClass } from '../auth-styles';
@@ -109,6 +110,13 @@ export function AccountSession({
         </>
       )}
       {session.user && children(session.user.id, recheckSession, session.status === 'verified')}
+      {session.user && session.status === 'verified' && (
+        <DeleteAccount
+          key={session.user.id}
+          user={session.user}
+          onSessionChanged={recheckSession}
+        />
+      )}
     </>
   );
 }

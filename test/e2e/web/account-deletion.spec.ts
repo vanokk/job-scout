@@ -1,0 +1,86 @@
+import { expect } from '@playwright/test';
+import { test } from './account-fixtures';
+
+test('cancels, confirms with the current password and invalidates another tab', async ({
+  authEmails: [email],
+  page,
+  context,
+  baseURL,
+}, testInfo) => {
+  if (!baseURL) throw new Error('Missing baseURL');
+  const headers = { origin: new URL(baseURL).origin };
+  const password = 'account-removal-test-password';
+  const registration = await page.request.post('/api/auth/register', {
+    headers,
+    data: { email, password, fullName: 'Демо JobScout' },
+  });
+  expect(registration.status()).toBe(201);
+  await page.goto('/account');
+  const section = page.getByRole('region', { name: 'Удаление аккаунта' });
+  const open = section.getByRole('button', { name: 'Удалить аккаунт' });
+  const confirm = section.getByRole('button', { name: 'Удалить навсегда' });
+  const input = section.getByLabel('Текущий пароль');
+  await open.press('Enter');
+  await input.fill('not-submitted');
+  await section.getByRole('button', { name: 'Отмена' }).press('Enter');
+  await expect(open).toBeFocused();
+  await open.click();
+  await expect(input).toHaveValue('');
+  await input.fill('incorrect-password');
+  await confirm.click();
+  await expect(section.getByRole('alert')).toContainText('Неверный пароль');
+  await expect(input).toHaveValue('');
+  for (const width of [375, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await section.screenshot({ path: testInfo.outputPath(`delete-account-${width}.png`) });
+  }
+  const otherTab = await context.newPage();
+  await otherTab.goto('/account');
+  await expect(otherTab.getByText(email, { exact: true })).toBeVisible();
+  await page.bringToFront();
+  if ((await open.getAttribute('aria-expanded')) === 'false') await open.click();
+  await input.fill(password);
+  await confirm.click();
+  await expect(page).toHaveURL(/\/login$/);
+  await otherTab.bringToFront();
+  await expect(otherTab).toHaveURL(/\/login$/);
+  expect(
+    (await page.request.post('/api/auth/login', { headers, data: { email, password } })).status(),
+  ).toBe(401);
+});
+
+test('rejects a stale confirmation when a different account uses the same password', async ({
+  authEmails,
+  page,
+  baseURL,
+}) => {
+  if (!baseURL) throw new Error('Missing baseURL');
+  const headers = { origin: new URL(baseURL).origin };
+  const password = 'same-password-for-both';
+  async function register(email: string) {
+    const result = await page.request.post('/api/auth/register', {
+      headers,
+      data: { email, password, fullName: 'Демо JobScout' },
+    });
+    expect(result.status()).toBe(201);
+  }
+  await register(authEmails[0]);
+  await page.goto('/account');
+  await page.getByRole('button', { name: 'Удалить аккаунт' }).click();
+  await page.getByLabel('Текущий пароль').fill(password);
+  await register(authEmails[1]);
+  const response = page.waitForResponse((r) => r.url().endsWith('/api/auth/delete-account'));
+  await page.getByRole('button', { name: 'Удалить навсегда' }).click();
+  expect((await response).status()).toBe(409);
+  await expect(page.getByText(authEmails[1], { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Текущий пароль')).toHaveCount(0);
+  expect(
+    (
+      await page.request.post('/api/auth/login', {
+        headers,
+        data: { email: authEmails[0], password },
+      })
+    ).status(),
+  ).toBe(200);
+});

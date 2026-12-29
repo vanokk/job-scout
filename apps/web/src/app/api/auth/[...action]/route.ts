@@ -1,4 +1,4 @@
-import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
+import { LOCAL_INBOX_KEY_HEADER, SEARCH_PROFILE_OWNER_HEADER } from '@job-scout/shared';
 import type { NextRequest } from 'next/server';
 
 import { fetchAuthApi, sessionCookieHeader } from '../../../../features/auth/auth-api.server';
@@ -7,6 +7,7 @@ const POST_ACTIONS = new Set([
   'register',
   'login',
   'logout',
+  'delete-account',
   'password-reset/request',
   'password-reset/confirm',
   'local-email',
@@ -38,6 +39,10 @@ async function proxyAuth(request: NextRequest, action: string): Promise<Response
     headers.set('content-type', 'application/json');
     const origin = request.headers.get('origin');
     if (origin !== null) headers.set('origin', origin);
+    if (action === 'delete-account') {
+      const owner = request.headers.get(SEARCH_PROFILE_OWNER_HEADER);
+      if (owner !== null) headers.set(SEARCH_PROFILE_OWNER_HEADER, owner);
+    }
     if (action === 'local-email') {
       const key = request.headers.get(LOCAL_INBOX_KEY_HEADER);
       if (key !== null) headers.set(LOCAL_INBOX_KEY_HEADER, key);

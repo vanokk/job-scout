@@ -1,5 +1,9 @@
 import { NestFactory } from '@nestjs/core';
-import { LOCAL_INBOX_KEY_HEADER } from '@job-scout/shared';
+import {
+  AuthUserSchema,
+  LOCAL_INBOX_KEY_HEADER,
+  SEARCH_PROFILE_OWNER_HEADER,
+} from '@job-scout/shared';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { createPool } from 'mysql2/promise';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
@@ -71,6 +75,7 @@ describe('email/password authentication API', () => {
       components?: { securitySchemes?: Record<string, unknown> };
     };
     expect(Object.keys(openApi.paths ?? {}).sort()).toEqual([
+      '/auth/delete-account',
       '/auth/login',
       '/auth/logout',
       '/auth/password-reset/confirm',
@@ -213,6 +218,118 @@ describe('email/password authentication API', () => {
       email: `missing-${email}`,
     });
     expect(await knownAccountResponse.json()).toEqual(await unknownAccountResponse.json());
+  });
+
+  test('deletes only the confirmed account and invalidates all its auth objects', async () => {
+    const email = `delete-${randomBytes(8).toString('hex')}@example.test`;
+    const otherEmail = `other-${email}`;
+    createdEmails.push(email, otherEmail);
+    const password = ' deletion-password-123 ';
+    const registration = await registerAccount(email, password);
+    const otherRegistration = await registerAccount(otherEmail, password);
+    expect(registration.status).toBe(201);
+    expect(otherRegistration.status).toBe(201);
+    const user = AuthUserSchema.parse((await registration.json()).user);
+    const ownerHeaders = { [SEARCH_PROFILE_OWNER_HEADER]: user.id };
+    const cookie = cookieValue(registration);
+    const otherCookie = cookieValue(otherRegistration);
+    const login = await request('POST', '/auth/login', { email, password });
+    expect(login.status).toBe(200);
+    const secondCookie = cookieValue(login);
+    expect(cookie).toBeTruthy();
+    expect(otherCookie).toBeTruthy();
+    expect(secondCookie).toBeTruthy();
+    expect((await request('POST', '/auth/password-reset/request', { email })).status).toBe(202);
+    const resetToken = await localResetToken(email);
+
+    const path = '/auth/delete-account';
+    const validBody = { password };
+    const deniedRequests = [
+      request('POST', path, validBody, cookie, null, ownerHeaders),
+      request('POST', path, validBody, cookie, 'https://other.example.test', ownerHeaders),
+      request('POST', path, validBody, cookie, allowedOrigin, {
+        ...ownerHeaders,
+        'content-type': 'text/plain',
+      }),
+      request('POST', path, { ...validBody, id: user.id }, cookie, allowedOrigin, ownerHeaders),
+      request('POST', path, { password: 123 }, cookie, allowedOrigin, ownerHeaders),
+      request('POST', path, validBody, undefined, allowedOrigin, ownerHeaders),
+      request('POST', path, validBody, cookie),
+      request('POST', path, validBody, otherCookie, allowedOrigin, ownerHeaders),
+      request('POST', path, { password: password.trim() }, cookie, allowedOrigin, ownerHeaders),
+    ];
+    const responses = await Promise.all(deniedRequests);
+    expect(responses.map((response) => response.status)).toEqual([
+      403, 403, 415, 400, 400, 401, 409, 409, 401,
+    ]);
+    expect(responses.every((response) => !response.headers.has('set-cookie'))).toBe(true);
+    expect(await responses[5]?.json()).toMatchObject({ message: 'session_expired' });
+    expect(await responses[6]?.json()).toMatchObject({ message: 'session_changed' });
+    expect(await responses[7]?.json()).toMatchObject({ message: 'session_changed' });
+    expect(await responses[8]?.json()).toMatchObject({ message: 'invalid_credentials' });
+    expect((await request('GET', '/auth/session', undefined, cookie)).status).toBe(200);
+
+    const deleted = await request('POST', path, validBody, cookie, allowedOrigin, ownerHeaders);
+    expect(deleted.status).toBe(204);
+    expect(await deleted.text()).toBe('');
+    expect(deleted.headers.get('cache-control')).toBe('no-store');
+    expect(deleted.headers.has('set-cookie')).toBe(false);
+    const replay = await request('POST', path, validBody, cookie, allowedOrigin, ownerHeaders);
+    expect(replay.status).toBe(401);
+    expect(await replay.json()).toMatchObject({ message: 'session_expired' });
+
+    for (const expiredCookie of [cookie, secondCookie]) {
+      expect((await request('GET', '/auth/session', undefined, expiredCookie)).status).toBe(401);
+    }
+    expect((await request('POST', '/auth/login', { email, password })).status).toBe(401);
+    const reset = await request('POST', '/auth/password-reset/confirm', {
+      token: resetToken,
+      password: 'replacement-password-456',
+    });
+    expect(reset.status).toBe(400);
+    expect(await reset.json()).toMatchObject({ message: 'invalid_token' });
+
+    const [remaining] = await app.get(DatabaseService).pool.execute<RowDataPacket[]>(
+      `SELECT (SELECT COUNT(*) FROM users WHERE id = ?) AS users,
+              (SELECT COUNT(*) FROM user_sessions WHERE user_id = ?) AS sessions,
+              (SELECT COUNT(*) FROM auth_tokens WHERE user_id = ?) AS tokens`,
+      [user.id, user.id, user.id],
+    );
+    expect(remaining[0]).toEqual({ users: '0', sessions: '0', tokens: '0' });
+    const otherSession = await request('GET', '/auth/session', undefined, otherCookie);
+    expect(otherSession.status).toBe(200);
+    expect(await otherSession.json()).toMatchObject({ email: otherEmail });
+  });
+
+  test('rate limits repeated account deletion attempts for the same session', async () => {
+    const email = `limit-delete-${randomBytes(8).toString('hex')}@example.test`;
+    createdEmails.push(email);
+    const registration = await registerAccount(email, 'deletion-password-123');
+    expect(registration.status).toBe(201);
+    const user = AuthUserSchema.parse((await registration.json()).user);
+    const headers = { [SEARCH_PROFILE_OWNER_HEADER]: user.id };
+    const cookie = cookieValue(registration);
+    expect(cookie).toBeTruthy();
+    const path = '/auth/delete-account';
+    const wrongPassword = { password: 'incorrect-password' };
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect(
+        (await request('POST', path, wrongPassword, cookie, allowedOrigin, headers)).status,
+      ).toBe(401);
+    }
+    const throttled = await request(
+      'POST',
+      path,
+      { ...wrongPassword, email },
+      cookie,
+      allowedOrigin,
+      { [SEARCH_PROFILE_OWNER_HEADER]: '42' },
+    );
+    expect(throttled.status).toBe(429);
+    expect(Number(throttled.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(throttled.headers.get('cache-control')).toBe('no-store');
+    expect(await throttled.json()).toMatchObject({ message: 'too_many_attempts' });
+    expect((await request('GET', '/auth/session', undefined, cookie)).status).toBe(200);
   });
 
   test('registers distinct emails concurrently with independent sessions', async () => {

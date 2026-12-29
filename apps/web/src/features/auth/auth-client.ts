@@ -6,6 +6,7 @@ type AuthAction =
   | 'password-reset/request'
   | 'password-reset/confirm'
   | 'logout'
+  | 'delete-account'
   | 'local-email';
 
 const sessionChangeKey = 'job-scout-session';
@@ -101,7 +102,12 @@ export async function postAuth(
     throw new AuthRequestError(response.status, readString(result, 'message') ?? '');
   }
   const signedIn = action === 'login' || action === 'register';
-  if (signedIn || action === 'logout' || action === 'password-reset/confirm') {
+  if (
+    signedIn ||
+    action === 'delete-account' ||
+    action === 'logout' ||
+    action === 'password-reset/confirm'
+  ) {
     notifyAuthSessionChange();
   }
   if (signedIn || response.status === 204) return;

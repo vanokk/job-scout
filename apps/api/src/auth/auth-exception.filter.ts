@@ -8,6 +8,7 @@ const authErrorStatus = {
   email_unavailable: HttpStatus.CONFLICT,
   invalid_credentials: HttpStatus.UNAUTHORIZED,
   invalid_token: HttpStatus.BAD_REQUEST,
+  session_changed: HttpStatus.CONFLICT,
   session_expired: HttpStatus.UNAUTHORIZED,
 };
 

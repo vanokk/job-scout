@@ -7,15 +7,25 @@ import {
   Post,
   Req,
   Res,
+  UnsupportedMediaTypeException,
   UseFilters,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBody, ApiCookieAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiCookieAuth,
+  ApiHeader,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import {
   AUTH_FULL_NAME_MAX_LENGTH,
   AUTH_PASSWORD_MAX_LENGTH,
   AUTH_PASSWORD_MIN_LENGTH,
+  SEARCH_PROFILE_OWNER_HEADER,
   AuthCredentialsSchema,
+  AuthDeleteAccountSchema,
   AuthEmailRequestSchema,
   AuthRegistrationSchema,
   AuthTokenAndPasswordSchema,
@@ -115,6 +125,38 @@ export class AuthController {
   ): Promise<void> {
     await this.auth.logout(readSessionToken(request));
     response.clearCookie(SESSION_COOKIE, cookieAttributes());
+  }
+
+  @Post('delete-account')
+  @HttpCode(204)
+  @ApiCookieAuth('session')
+  @ApiHeader({ name: SEARCH_PROFILE_OWNER_HEADER, required: true })
+  @ApiOperation({ summary: 'Permanently delete the signed-in account and its private data' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['password'],
+      properties: { password: passwordProperty },
+      additionalProperties: false,
+    },
+  })
+  @ApiResponse({ status: 204, description: 'Account deleted and all its sessions invalidated.' })
+  @ApiResponse({ status: 400, description: 'Invalid request body.' })
+  @ApiResponse({ status: 401, description: 'Invalid credentials or an expired session.' })
+  @ApiResponse({ status: 403, description: 'Origin is forbidden.' })
+  @ApiResponse({ status: 409, description: 'The current account differs from the intended owner.' })
+  @ApiResponse({ status: 415, description: 'JSON request body required.' })
+  @ApiResponse({ status: 429, description: 'Too many attempts.' })
+  deleteAccount(@Req() request: Request, @Body() input: unknown): Promise<void> {
+    if (!request.is('application/json')) throw new UnsupportedMediaTypeException('json_required');
+    const { password } = parse(AuthDeleteAccountSchema, input);
+    const sessionToken = readSessionToken(request);
+    if (!sessionToken) throw new AuthError('session_expired');
+    return this.auth.deleteAccount(
+      sessionToken,
+      request.headers[SEARCH_PROFILE_OWNER_HEADER],
+      password,
+    );
   }
 
   @Post('password-reset/request')
