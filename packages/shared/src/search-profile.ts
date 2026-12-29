@@ -98,11 +98,16 @@ const BothFixturesSnapshotSchema = z
   })
   .readonly();
 
+const LiveRssSnapshotSchema = BothFixturesSnapshotSchema.unwrap()
+  .extend({ version: z.literal(5), mode: z.literal('live_rss') })
+  .readonly();
+
 export const SearchProfileSnapshotSchema = z.discriminatedUnion('version', [
   SearchProfileSnapshotV1Schema,
   DouFixtureSnapshotSchema,
   DjinniFixtureSnapshotSchema,
   BothFixturesSnapshotSchema,
+  LiveRssSnapshotSchema,
 ]);
 
 export type SearchProfileSnapshot = z.infer<typeof SearchProfileSnapshotSchema>;

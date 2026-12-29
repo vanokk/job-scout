@@ -11,7 +11,7 @@ import {
 import {
   fixtureMode,
   isDouFixtureMode,
-  sourcesForFixtures,
+  sourcesForLocalRss,
 } from '../../../../apps/api/src/rss/rss-mode';
 
 const fixture = readFileSync('fixtures/rss/dou.xml', 'utf8');
@@ -167,7 +167,7 @@ test('normalizes and deduplicates Djinni fixture observations', () => {
 
 test('enables the Djinni fixture only in local environments', () => {
   const mode = fixtureMode({ NODE_ENV: 'test', RSS_SOURCE_MODE: 'djinni_fixture' });
-  expect(mode && sourcesForFixtures(mode)).toEqual(['djinni']);
+  expect(mode && sourcesForLocalRss(mode)).toEqual(['djinni']);
   expect(
     fixtureMode({ NODE_ENV: 'production', RSS_SOURCE_MODE: 'djinni_fixture' }),
   ).toBeUndefined();
@@ -175,6 +175,6 @@ test('enables the Djinni fixture only in local environments', () => {
 
 test('enables both fixtures in development and rejects the mode in production', () => {
   const mode = fixtureMode({ NODE_ENV: 'development', RSS_SOURCE_MODE: 'both_fixtures' });
-  expect(mode && sourcesForFixtures(mode)).toEqual(['dou', 'djinni']);
+  expect(mode && sourcesForLocalRss(mode)).toEqual(['dou', 'djinni']);
   expect(fixtureMode({ NODE_ENV: 'production', RSS_SOURCE_MODE: 'both_fixtures' })).toBeUndefined();
 });

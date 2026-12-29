@@ -45,7 +45,7 @@ type RssField = 'title' | 'link' | 'description' | 'pubDate';
 type RssItem = Partial<Record<RssField, string>>;
 
 export type RssVacancy = {
-  externalId: string;
+  externalId: string | null;
   url: string;
   urlHash: Buffer;
   title: string;

@@ -3,7 +3,7 @@ import { SearchProfileSchema } from '@job-scout/shared';
 import type { SearchCriteria, SearchProfile } from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
-import { DOU_SOURCE, fixtureMode, sourcesForFixtures } from '../rss/rss-mode';
+import { DOU_SOURCE, localRssMode, sourcesForLocalRss } from '../rss/rss-mode';
 
 const DEFAULT_PROFILE_NAME = 'Основной поиск';
 
@@ -58,8 +58,8 @@ export class SearchProfileService {
       return { ...current, criteria };
     }
 
-    const mode = fixtureMode();
-    const sources = mode ? sourcesForFixtures(mode) : [DOU_SOURCE];
+    const mode = localRssMode();
+    const sources = mode ? sourcesForLocalRss(mode) : [DOU_SOURCE];
     await connection.execute(
       `INSERT INTO search_profiles (user_id, name, role, required_technologies, excluded_keywords,
         enabled_sources, levels, excluded_technologies, required_keywords, work_formats, regions)
