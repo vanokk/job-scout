@@ -69,6 +69,14 @@ export class SearchResultsService {
     );
 
     const scanHistory = await this.readScanHistory(connection, userId);
+    const [[activity]] = await connection.execute<
+      (RowDataPacket & { hasActiveScans: number | string })[]
+    >(
+      `SELECT EXISTS (
+         SELECT 1 FROM scan_jobs WHERE user_id = ? AND status IN ('queued', 'running')
+       ) AS hasActiveScans`,
+      [userId],
+    );
     const [latest] = scanHistory;
     return {
       isFixtureMode: isDouFixtureMode(),
@@ -81,6 +89,7 @@ export class SearchResultsService {
           }
         : null,
       scanHistory,
+      hasActiveScans: Number(activity.hasActiveScans) === 1,
       hasNextPage: rows.length > SEARCH_RESULTS_PAGE_SIZE,
       sources,
       vacancies: rows.slice(0, SEARCH_RESULTS_PAGE_SIZE).map((row) => ({

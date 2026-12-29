@@ -44,13 +44,7 @@ export function SearchResults({
     enabled: isSessionVerified,
     placeholderData: keepPreviousData,
     refetchOnWindowFocus: false,
-    refetchInterval: ({ state }) => {
-      return state.data?.scanHistory.some(
-        ({ status }) => status === 'queued' || status === 'running',
-      )
-        ? 1000
-        : false;
-    },
+    refetchInterval: ({ state }) => (state.data?.hasActiveScans ? 1000 : false),
     retry: false,
   });
   const sessionChanged = error instanceof SessionChanged;

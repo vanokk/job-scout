@@ -97,6 +97,7 @@ export const SearchResultsSchema = z.strictObject({
   isFixtureMode: z.boolean(),
   latestScan: LatestScanSchema.nullable(),
   scanHistory: z.array(ScanHistoryEntrySchema).max(SCAN_HISTORY_LIMIT),
+  hasActiveScans: z.boolean(),
   vacancies: z.array(VacancyResultSchema),
   hasNextPage: z.boolean(),
   sources: z.array(z.strictObject({ code: SourceCodeSchema, name: z.string() })),

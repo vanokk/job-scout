@@ -7,6 +7,7 @@ const emptyResults = {
   isFixtureMode: false,
   latestScan: null,
   scanHistory: [],
+  hasActiveScans: false,
   vacancies: [],
   hasNextPage: false,
   sources: [],
@@ -18,12 +19,19 @@ test('accepts empty results and a ten-entry scan history with the existing lates
     ...emptyResults,
     latestScan: scan,
     scanHistory: Array.from({ length: 10 }, (_, index) => ({ ...entry, id: String(10 - index) })),
+    hasActiveScans: true,
   };
   expect(SearchResultsSchema.parse(results)).toEqual(results);
   expect(
     SearchResultsSchema.safeParse({ ...results, scanHistory: [...results.scanHistory, entry] })
       .success,
   ).toBe(false);
+});
+
+test.each([undefined, 1, 'true'])('requires a boolean activity flag instead of %j', (value) => {
+  expect(SearchResultsSchema.safeParse({ ...emptyResults, hasActiveScans: value }).success).toBe(
+    false,
+  );
 });
 
 test.each([

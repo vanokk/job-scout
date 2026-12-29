@@ -53,6 +53,7 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
       json: {
         isFixtureMode: false,
         latestScan: null,
+        hasActiveScans: false,
         scanHistory: [],
         vacancies: matches ? [vacancy] : [],
         hasNextPage: !secondPage && !filtered,
@@ -65,6 +66,10 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
   const results = page.getByRole('region', { name: 'Вакансии' });
   await expect(results.getByRole('alert')).toHaveText('Не удалось загрузить результаты поиска.');
   await results.getByRole('button', { name: 'Повторить загрузку вакансий' }).click();
+  const history = results.getByText('История поиска', { exact: true });
+  await history.click();
+  await expect(results.getByText(/Запусков пока нет/)).toBeVisible();
+  await history.click();
   const first = results.getByRole('link', { name: firstVacancy.title });
   await expect(first).toHaveAttribute('href', firstVacancy.url);
   await expect(first).toHaveAttribute('target', '_blank');
@@ -129,6 +134,7 @@ test('preserves the new account draft when a previous account save receives a la
       json: {
         isFixtureMode: false,
         latestScan: null,
+        hasActiveScans: false,
         scanHistory: [],
         vacancies: [
           route.request().headers()[SEARCH_PROFILE_OWNER_HEADER] === other.id
@@ -201,10 +207,11 @@ test('updates active scans and stops polling after partial failure', async ({
   expect(registration.status()).toBe(201);
   let requests = 0;
   let finished = false;
+  let olderScanActive = true;
   await page.route(/\/api\/search-results(?:\?|$)/, async (route) => {
     requests++;
     const latestScan = {
-      id: '1',
+      id: '10',
       status: finished ? 'partial_failed' : 'running',
       matchedCount: 1,
       errorCode: finished ? 'source_timeout' : null,
@@ -213,10 +220,17 @@ test('updates active scans and stops polling after partial failure', async ({
       json: {
         isFixtureMode: false,
         latestScan,
-        scanHistory: [
-          { ...latestScan, createdAt: '2026-01-02T03:04:05.000Z', foundCount: 3, newCount: 1 },
-        ],
-        vacancies: [firstVacancy],
+        hasActiveScans: olderScanActive,
+        scanHistory: Array.from({ length: 10 }, (_, index) => ({
+          ...latestScan,
+          id: String(10 - index),
+          status: index === 0 ? latestScan.status : 'completed',
+          errorCode: index === 0 ? latestScan.errorCode : null,
+          createdAt: new Date(Date.UTC(2026, 0, 12 - index, 10, 30)).toISOString(),
+          foundCount: 3,
+          newCount: 1,
+        })),
+        vacancies: olderScanActive ? [] : [firstVacancy],
         hasNextPage: false,
         sources: [],
       },
@@ -229,8 +243,9 @@ test('updates active scans and stops polling after partial failure', async ({
   finished = true;
   await expect(runs).toContainText('Частичный результат');
   await expect(runs).toContainText('Источник не ответил вовремя.');
-  const completedRequests = requests;
+  olderScanActive = false;
   await expect(page.getByRole('link', { name: firstVacancy.title })).toBeVisible();
+  const completedRequests = requests;
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await runs.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);

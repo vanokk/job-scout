@@ -1007,14 +1007,15 @@ test('imports three DOU items, shares one cache, and preserves personal match fi
   });
 });
 
-test('returns the ten newest owner scans by creation time and ID independently of vacancy filters', async () => {
+test('limits owner history to ten scans while detecting older active scans independently of vacancy filters', async () => {
   const owner = await register();
   const other = await register();
   const profile = await saveProfile(owner);
   const otherProfile = await saveProfile(other);
+  const oldest = new Date('2026-01-02T03:04:05.000Z');
   const earlier = new Date('2026-01-02T03:04:05.001Z');
   const latest = new Date('2026-01-02T03:04:05.002Z');
-  const dates = [latest, ...Array.from({ length: 11 }, () => earlier)];
+  const dates = [latest, oldest, ...Array.from({ length: 10 }, () => earlier)];
   await pool.execute(
     `INSERT INTO scan_jobs (user_id, search_profile_id, idempotency_key, profile_snapshot, status, created_at)
      VALUES ${[...dates, latest].map(() => "(?, ?, ?, JSON_OBJECT(), 'completed', ?)").join(', ')}`,
@@ -1026,7 +1027,7 @@ test('returns the ten newest owner scans by creation time and ID independently o
       latest,
     ],
   );
-  const [[first, ...rest]] = await pool.execute<(RowDataPacket & { id: string })[]>(
+  const [[first, older, ...rest]] = await pool.execute<(RowDataPacket & { id: string })[]>(
     'SELECT id FROM scan_jobs WHERE user_id = ? ORDER BY id',
     [owner.id],
   );
@@ -1040,10 +1041,16 @@ test('returns the ten newest owner scans by creation time and ID independently o
     errorCode: null,
   }));
 
+  await pool.execute("UPDATE scan_jobs SET status = 'queued' WHERE user_id = ? AND id = ?", [
+    owner.id,
+    older.id,
+  ]);
   const unfiltered = await searchResults(owner);
   const filtered = await searchResults(owner, '?page=2&status=archived&source=dou');
   expect(unfiltered.scanHistory).toEqual(expected);
   expect(filtered.scanHistory).toEqual(expected);
+  expect(unfiltered.hasActiveScans).toBe(true);
+  expect(filtered.hasActiveScans).toBe(true);
   expect(filtered.latestScan).toEqual({
     id: first.id,
     status: 'completed',
@@ -1053,6 +1060,22 @@ test('returns the ten newest owner scans by creation time and ID independently o
   const otherResults = await searchResults(other);
   expect(otherResults.scanHistory).toHaveLength(1);
   expect(otherResults.latestScan?.id).not.toBe(first.id);
+  expect(otherResults.hasActiveScans).toBe(false);
+
+  await pool.execute("UPDATE scan_jobs SET status = 'running' WHERE user_id = ? AND id = ?", [
+    owner.id,
+    older.id,
+  ]);
+  expect((await searchResults(owner)).hasActiveScans).toBe(true);
+
+  await pool.execute("UPDATE scan_jobs SET status = 'completed' WHERE user_id = ? AND id = ?", [
+    owner.id,
+    older.id,
+  ]);
+  expect(await searchResults(owner)).toMatchObject({
+    scanHistory: expected,
+    hasActiveScans: false,
+  });
 });
 
 test('defers a locked cache and busy source, rejects an expired source token, and reports bad RSS', async () => {
