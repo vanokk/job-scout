@@ -110,9 +110,10 @@ export function AccountSession({
         </>
       )}
       {session.user && children(session.user.id, recheckSession, session.status === 'verified')}
-      {session.user && session.status === 'verified' && (
+      {session.user && (
         <DeleteAccount
-          key={session.user.id}
+          key={`delete-account-${session.user.id}`}
+          isVerified={session.status === 'verified'}
           user={session.user}
           onSessionChanged={recheckSession}
         />

@@ -7,8 +7,10 @@ import { authInputClass } from '../auth-styles';
 
 export function DeleteAccount({
   user,
+  isVerified,
   onSessionChanged,
 }: {
+  isVerified: boolean;
   user: { id: string; email: string };
   onSessionChanged: () => void;
 }) {
@@ -16,6 +18,8 @@ export function DeleteAccount({
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
+
+  if (!isVerified) return null;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

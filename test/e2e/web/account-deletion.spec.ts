@@ -27,7 +27,31 @@ test('cancels, confirms with the current password and invalidates another tab', 
   await open.click();
   await expect(input).toHaveValue('');
   await input.fill('incorrect-password');
-  await confirm.click();
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    '**/api/auth/delete-account',
+    async (route) => {
+      await delayed;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    const submitted = page.waitForRequest('**/api/auth/delete-account');
+    await confirm.click();
+    await submitted;
+    const rechecked = page.waitForResponse('**/api/auth/session');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await rechecked;
+    await expect(section.getByRole('button', { name: 'Удаляем аккаунт…' })).toBeDisabled();
+    await expect(open).toBeDisabled();
+    await expect(page.getByRole('region', { name: 'Вакансии' })).toHaveCount(1);
+  } finally {
+    release();
+  }
   await expect(section.getByRole('alert')).toContainText('Неверный пароль');
   await expect(input).toHaveValue('');
   for (const width of [375, 768, 1440]) {
