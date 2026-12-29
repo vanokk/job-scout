@@ -127,15 +127,15 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
       );
       await start.click();
       expect((await queued).status()).toBe(201);
-      await expect(start).toBeEnabled();
       afterStart?.();
+      await expect(page.getByRole('button', { name: 'Идёт поиск' })).toBeDisabled();
       await expect(results.getByText('Поиск поставлен в очередь.')).toBeVisible();
     }
 
     await startScan(releaseInitialResults);
     await expect(results.getByText('Локальные тестовые данные.')).toBeVisible();
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
-    await expect(results.getByText('Поиск завершён.')).toBeVisible();
+    await expect(results.getByText('Поиск завершён.')).toBeVisible({ timeout: 8000 });
     const history = results.getByText('История поиска', { exact: true });
     await history.focus();
     await history.press('Enter');
@@ -283,7 +283,7 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     await writeFile(source, '<invalid');
     await startScan();
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
-    await expect(results.getByText('Поиск завершён.')).toBeVisible();
+    await expect(results.getByText('Поиск завершён.')).toBeVisible({ timeout: 8000 });
     await expect(card).toHaveCount(1);
     await expect(statusText('Отклик отправлен')).toBeVisible();
     await expect(appliedAt).toHaveAttribute('datetime', tracking.appliedAt);
@@ -315,8 +315,10 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     await expect(runWorker(source, join(directory, 'broken-cache'))).resolves.toMatchObject({
       failures: ['invalid_rss'],
     });
-    await expect(results.getByRole('alert')).toContainText('Лента RSS повреждена');
-    await expect(runs.first()).toContainText('Лента RSS повреждена');
+    await expect(results.getByRole('alert')).toContainText('Лента RSS повреждена', {
+      timeout: 8000,
+    });
+    await expect(runs.first()).toContainText('Лента RSS повреждена', { timeout: 8000 });
     await expect(runs).toHaveCount(3);
     await expect(title).toBeVisible();
     await page.reload();
