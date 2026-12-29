@@ -9,6 +9,17 @@ const MAX_DEPTH = 32;
 const MAX_DESCRIPTION_HTML_BYTES = 64 * 1024;
 const MAX_SUMMARY_LENGTH = 16_000;
 const DOU_BASE_URL = 'https://jobs.dou.ua/';
+const DJINNI_BASE_URL = 'https://djinni.co/';
+const douItem = {
+  baseUrl: DOU_BASE_URL,
+  trackingParameters: ['utm_source'],
+  pathname: /^\/companies\/[^/]+\/vacancies\/(\d{1,191})\/?$/,
+};
+const djinniItem = {
+  baseUrl: DJINNI_BASE_URL,
+  trackingParameters: [],
+  pathname: /^\/jobs\/(\d{1,191})-[^/]+\/?$/,
+};
 const RSS_URL_ELEMENTS = new Set(['link', 'guid', 'url', 'comments']);
 const URL_ATTRIBUTES = new Set(['href', 'src', 'url', 'action', 'formaction']);
 const PRIVATE_QUERY_PARAMETERS = new Set([
@@ -33,7 +44,7 @@ const PRIVATE_QUERY_PARAMETERS = new Set([
 type RssField = 'title' | 'link' | 'description' | 'pubDate';
 type RssItem = Partial<Record<RssField, string>>;
 
-export type DouVacancy = {
+export type RssVacancy = {
   externalId: string;
   url: string;
   urlHash: Buffer;
@@ -43,15 +54,25 @@ export type DouVacancy = {
   contentHash: Buffer;
 };
 
+export type DouVacancy = RssVacancy;
+
 export class InvalidRss extends Error {}
 
-export function parseDouFeed(body: string): DouVacancy[] {
+export function parseDouFeed(body: string): RssVacancy[] {
+  return parseFeed(body, douItem);
+}
+
+export function parseDjinniFeed(body: string): RssVacancy[] {
+  return parseFeed(body, djinniItem);
+}
+
+function parseFeed(body: string, rules: typeof douItem): RssVacancy[] {
   if (Buffer.byteLength(body) > RSS_MAX_BYTES) throw new InvalidRss();
 
   const items = readItems(body);
-  const unique = new Map<string, DouVacancy>();
+  const unique = new Map<string, RssVacancy>();
   for (const item of items) {
-    const vacancy = normalizeItem(item);
+    const vacancy = normalizeItem(item, rules);
     if (vacancy && !unique.has(vacancy.url)) unique.set(vacancy.url, vacancy);
   }
   if (items.length && !unique.size) throw new InvalidRss();
@@ -119,17 +140,12 @@ function isRssField(value: string): value is RssField {
   return value === 'title' || value === 'link' || value === 'description' || value === 'pubDate';
 }
 
-function normalizeItem(item: RssItem): DouVacancy | undefined {
+function normalizeItem(item: RssItem, rules: typeof douItem): RssVacancy | undefined {
   const summary = readSummary(item.description ?? '');
   const title = normalizeSearchText(item.title ?? '');
-  const url = normalizeVacancyUrl(item.link?.trim() ?? '', {
-    baseUrl: DOU_BASE_URL,
-    trackingParameters: ['utm_source'],
-  });
+  const url = normalizeVacancyUrl(item.link?.trim() ?? '', rules);
   if (!title || title.length > 255 || !url) return;
-  const externalId = /^\/companies\/[^/]+\/vacancies\/(\d{1,191})\/?$/.exec(
-    new URL(url).pathname,
-  )?.[1];
+  const externalId = rules.pathname.exec(new URL(url).pathname)?.[1];
   if (!externalId) return;
 
   const publishedAt = parsePublishedAt(item.pubDate?.trim() ?? '');

@@ -9,7 +9,8 @@ import type { ScanJob } from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import { hasDatabaseErrorCode } from '../database/retry-transaction';
-import { DOU_SOURCE, isDouFixtureMode } from '../rss/rss-mode';
+import { fixtureMode, sourceForFixture } from '../rss/rss-mode';
+import type { FixtureMode } from '../rss/rss-mode';
 import { createSearchProfileSnapshot } from '../search-profile/search-profile-snapshot';
 import { SearchProfileService } from '../search-profile/search-profile.service';
 
@@ -40,14 +41,14 @@ export class ScanJobsService {
 
     const profile = await this.profiles.findOwned(connection, userId, profileId);
     if (!profile) throw new NotFoundException('search_profile_not_found');
-    const isFixture = isDouFixtureMode();
-    const sources = await this.findEnabledSources(connection, profile.enabledSources, isFixture);
+    const mode = fixtureMode();
+    const sources = await this.findEnabledSources(connection, profile.enabledSources, mode);
     if (sources.length === 0) throw new ConflictException('scan_sources_unavailable');
     await this.checkRateLimit(connection, userId);
 
     const snapshot = createSearchProfileSnapshot(
       { ...profile, enabledSources: sources.map((source) => source.code) },
-      isFixture,
+      mode,
     );
     try {
       await connection.execute(
@@ -84,14 +85,14 @@ export class ScanJobsService {
   private async findEnabledSources(
     connection: PoolConnection,
     codes: readonly string[],
-    isFixture: boolean,
+    mode?: FixtureMode,
   ) {
-    if (isFixture) codes = codes.filter((code) => code === DOU_SOURCE);
+    if (mode) codes = codes.filter((code) => code === sourceForFixture(mode));
     if (codes.length === 0) return [];
     const [rows] = await connection.execute<SourceRow[]>(
       `SELECT id, code FROM sources WHERE code IN (${codes.map(() => '?').join(', ')}) AND enabled = ?
        ORDER BY id LOCK IN SHARE MODE`,
-      [...codes, !isFixture],
+      [...codes, !mode],
     );
     return rows;
   }

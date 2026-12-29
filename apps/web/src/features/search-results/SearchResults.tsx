@@ -131,7 +131,7 @@ export function SearchResults({
       {isSessionVerified && data && (
         <>
           {data.isFixtureMode && (
-            <p className="text-sm text-slate-600">Локальные тестовые данные DOU.</p>
+            <p className="text-sm text-slate-600">Локальные тестовые данные.</p>
           )}
           {data.latestScan && <ScanNotice scan={data.latestScan} />}
           <ScanHistory entries={data.scanHistory} />

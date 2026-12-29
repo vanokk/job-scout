@@ -1,12 +1,15 @@
 import { SearchProfileSnapshotSchema } from '@job-scout/shared';
 import type { SearchProfile, SearchProfileSnapshot } from '@job-scout/shared';
 
+import { DOU_FIXTURE_MODE } from '../rss/rss-mode';
+import type { FixtureMode } from '../rss/rss-mode';
+
 export function createSearchProfileSnapshot(
   profile: SearchProfile,
-  isFixture = false,
+  mode?: FixtureMode,
 ): SearchProfileSnapshot {
   return SearchProfileSnapshotSchema.parse({
-    ...(isFixture ? { version: 2, mode: 'dou_fixture' } : { version: 1 }),
+    ...(mode ? { version: mode === DOU_FIXTURE_MODE ? 2 : 3, mode } : { version: 1 }),
     criteria: profile.criteria,
     sources: profile.enabledSources,
     globalExclusions: { excludedCompanies: [] },

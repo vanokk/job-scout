@@ -3,8 +3,8 @@ import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 
 import { DatabaseService } from './database/database.service';
-import { createDouFixtureHandler } from './rss/dou-fixture-handler';
-import { isDouFixtureMode } from './rss/rss-mode';
+import { createFixtureHandler } from './rss/dou-fixture-handler';
+import { fixtureMode } from './rss/rss-mode';
 import { runScanPass } from './scan-jobs/scan-worker';
 import { PASS_TIMEOUT_MS } from './scan-jobs/scan-worker-policy';
 
@@ -20,7 +20,8 @@ async function scanOnce(): Promise<void> {
       throw new Error('The local scan command requires a test DB');
     const database = new DatabaseService();
     try {
-      const handler = isDouFixtureMode() ? createDouFixtureHandler(database.pool) : undefined;
+      const mode = fixtureMode();
+      const handler = mode ? createFixtureHandler(database.pool, mode) : undefined;
       const result = await runScanPass(database.pool, handler);
       if (result.busy) {
         logger.log('A scan pass already owns the worker lock.');

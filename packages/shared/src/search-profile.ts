@@ -75,9 +75,19 @@ const DouFixtureSnapshotSchema = z
   })
   .readonly();
 
+const DjinniFixtureSnapshotSchema = z
+  .strictObject({
+    ...SearchProfileSnapshotV1Schema.unwrap().shape,
+    version: z.literal(3),
+    mode: z.literal('djinni_fixture'),
+    sources: z.tuple([z.literal('djinni')]).readonly(),
+  })
+  .readonly();
+
 export const SearchProfileSnapshotSchema = z.discriminatedUnion('version', [
   SearchProfileSnapshotV1Schema,
   DouFixtureSnapshotSchema,
+  DjinniFixtureSnapshotSchema,
 ]);
 
 export type SearchProfileSnapshot = z.infer<typeof SearchProfileSnapshotSchema>;

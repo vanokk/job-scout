@@ -5,9 +5,14 @@ import { expect, test } from 'vitest';
 import {
   InvalidRss,
   parseDouFeed,
+  parseDjinniFeed,
   RSS_MAX_BYTES,
 } from '../../../../apps/api/src/rss/parse-dou-feed';
-import { isDouFixtureMode } from '../../../../apps/api/src/rss/rss-mode';
+import {
+  fixtureMode,
+  isDouFixtureMode,
+  sourceForFixture,
+} from '../../../../apps/api/src/rss/rss-mode';
 
 const fixture = readFileSync('fixtures/rss/dou.xml', 'utf8');
 const item = '<item><title>Backend</title><link>/companies/example/vacancies/123/</link></item>';
@@ -136,4 +141,34 @@ test('requires the exact opt-in in a local runtime', () => {
   expect(isDouFixtureMode({ NODE_ENV: 'staging', RSS_SOURCE_MODE: 'dou_fixture' })).toBe(false);
   expect(isDouFixtureMode({ NODE_ENV: 'test', RSS_SOURCE_MODE: 'true' })).toBe(false);
   expect(isDouFixtureMode({ NODE_ENV: 'test' })).toBe(false);
+});
+
+test('normalizes and deduplicates Djinni fixture observations', () => {
+  const body = readFileSync('fixtures/rss/djinni.xml', 'utf8');
+  expect(parseDjinniFeed(body)).toMatchObject([
+    {
+      externalId: '99000000000000003',
+      url: 'https://djinni.co/jobs/99000000000000003-jobscout-fixture-match/',
+      summary: 'Проверка технологии TypeScript.',
+      publishedAt: new Date('2026-12-24T09:00:00Z'),
+    },
+    { externalId: '99000000000000004', publishedAt: null },
+  ]);
+  expect(() => parseDjinniFeed(fixture)).toThrow(InvalidRss);
+  expect(() =>
+    parseDjinniFeed(
+      body.replace(
+        '/jobs/99000000000000003-jobscout-fixture-match/',
+        '/jobs/99000000000000003-jobscout-fixture-match/?token=private',
+      ),
+    ),
+  ).toThrow(InvalidRss);
+});
+
+test('enables the Djinni fixture only in local environments', () => {
+  const mode = fixtureMode({ NODE_ENV: 'test', RSS_SOURCE_MODE: 'djinni_fixture' });
+  expect(mode && sourceForFixture(mode)).toBe('djinni');
+  expect(
+    fixtureMode({ NODE_ENV: 'production', RSS_SOURCE_MODE: 'djinni_fixture' }),
+  ).toBeUndefined();
 });

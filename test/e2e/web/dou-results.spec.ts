@@ -133,7 +133,7 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
     }
 
     await startScan(releaseInitialResults);
-    await expect(results.getByText('Локальные тестовые данные DOU.')).toBeVisible();
+    await expect(results.getByText('Локальные тестовые данные.')).toBeVisible();
     await expect(runWorker(source, cache)).resolves.toMatchObject({ failures: [] });
     await expect(results.getByText('Поиск завершён.')).toBeVisible();
     const history = results.getByText('История поиска', { exact: true });
