@@ -21,11 +21,13 @@ export function SearchProfileForm({
   userId,
   onSessionChanged,
   isSessionVerified,
+  hasActiveScans,
 }: {
   profile: SearchProfile | null;
   userId: string;
   onSessionChanged: () => void;
   isSessionVerified: boolean;
+  hasActiveScans: boolean;
 }) {
   const {
     register,
@@ -112,13 +114,13 @@ export function SearchProfileForm({
           <button
             type="button"
             className={buttonClass}
-            disabled={!profileId || scan.isStarting}
+            disabled={!profileId || scan.isStarting || hasActiveScans}
             aria-describedby={!profileId || isDirty ? 'start-scan-hint' : undefined}
             onClick={() => {
               if (profileId) void scan.start(profileId);
             }}
           >
-            {scan.isStarting ? 'Запускаем…' : 'Найти'}
+            {scan.isStarting || hasActiveScans ? 'Идёт поиск' : 'Найти'}
           </button>
         </div>
         {(!profileId || isDirty) && (

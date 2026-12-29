@@ -240,11 +240,14 @@ test('updates active scans and stops polling after partial failure', async ({
   await page.getByText('История поиска', { exact: true }).click();
   const runs = page.getByRole('list', { name: 'Запуски поиска' });
   await expect(runs).toContainText('В работе');
+  await expect(
+    page.waitForRequest(/\/api\/search-results(?:\?|$)/, { timeout: 3000 }),
+  ).rejects.toThrow(/Timeout/);
   finished = true;
-  await expect(runs).toContainText('Частичный результат');
+  await expect(runs).toContainText('Частичный результат', { timeout: 8000 });
   await expect(runs).toContainText('Источник не ответил вовремя.');
   olderScanActive = false;
-  await expect(page.getByRole('link', { name: firstVacancy.title })).toBeVisible();
+  await expect(page.getByRole('link', { name: firstVacancy.title })).toBeVisible({ timeout: 8000 });
   const completedRequests = requests;
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -257,7 +260,7 @@ test('updates active scans and stops polling after partial failure', async ({
       });
   }
   await expect(
-    page.waitForRequest(/\/api\/search-results(?:\?|$)/, { timeout: 2200 }),
+    page.waitForRequest(/\/api\/search-results(?:\?|$)/, { timeout: 5500 }),
   ).rejects.toThrow(/Timeout/);
   expect(requests).toBe(completedRequests);
 });

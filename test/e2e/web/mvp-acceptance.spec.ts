@@ -158,7 +158,7 @@ test('recovers a killed worker and preserves manual tracking across a repeat sea
       { code: 'dou', status: 'completed', attempts: 1 },
       { code: 'djinni', status: 'completed', attempts: 2 },
     ]);
-    await expect(results.getByText('Поиск завершён.')).toBeVisible();
+    await expect(results.getByText('Поиск завершён.')).toBeVisible({ timeout: 8000 });
     const dou = results.getByRole('listitem').filter({
       has: page.getByRole('link', { name: 'Backend — синтетическое совпадение DOU' }),
     });
@@ -179,7 +179,7 @@ test('recovers a killed worker and preserves manual tracking across a repeat sea
     );
     await start();
     expect(await pass()).toMatchObject({ busy: false, failures: [] });
-    await expect(results.getByText('Поиск завершён.')).toBeVisible();
+    await expect(results.getByText('Поиск завершён.')).toBeVisible({ timeout: 8000 });
     await expect(appliedAt).toHaveAttribute('datetime', firstAppliedAt ?? '');
     const edit = dou.getByRole('button', { name: 'Статус и заметка' });
     if ((await edit.getAttribute('aria-expanded')) === 'false') await edit.click();

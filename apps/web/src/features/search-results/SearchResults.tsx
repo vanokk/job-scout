@@ -2,14 +2,12 @@
 
 import { SearchResultsQuerySchema } from '@job-scout/shared';
 import type { SearchResults as SearchResultsData, SearchResultsQuery } from '@job-scout/shared';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useSearchParams } from 'next/navigation';
 import { useEffect } from 'react';
 
 import { buttonClass, inputClass } from '../../components/ui/form-styles';
-import { searchResultsKey } from '../../lib/search-results-query-key';
 import { SessionChanged } from '../../lib/session-changed';
-import { fetchSearchResults, searchResultsParams } from './search-results-client';
+import { searchResultsParams } from './search-results-client';
+import type { useSearchResults } from './useSearchResults';
 import { ScanHistory, scanErrorMessage } from './ScanHistory';
 import { VacancyCard, vacancyStatuses } from './VacancyCard';
 
@@ -25,28 +23,17 @@ export function SearchResults({
   userId,
   onSessionChanged,
   isSessionVerified,
+  state,
 }: {
   userId: string;
   onSessionChanged: () => void;
   isSessionVerified: boolean;
+  state: ReturnType<typeof useSearchResults>;
 }) {
-  const searchParams = useSearchParams();
-  const parsed = SearchResultsQuerySchema.safeParse({
-    page: searchParams.get('page') ?? undefined,
-    status: searchParams.get('status') ?? undefined,
-    source: searchParams.get('source') ?? undefined,
-  });
-  const query = parsed.data ?? { page: 1 };
-
-  const { data, error, isPending, isPlaceholderData, refetch } = useQuery({
-    queryKey: [...searchResultsKey(userId), query],
-    queryFn: ({ signal }) => fetchSearchResults(userId, query, signal),
-    enabled: isSessionVerified,
-    placeholderData: keepPreviousData,
-    refetchOnWindowFocus: false,
-    refetchInterval: ({ state }) => (state.data?.hasActiveScans ? 1000 : false),
-    retry: false,
-  });
+  const {
+    query,
+    results: { data, error, isPending, isPlaceholderData, refetch },
+  } = state;
   const sessionChanged = error instanceof SessionChanged;
   useEffect(() => {
     if (sessionChanged) onSessionChanged();

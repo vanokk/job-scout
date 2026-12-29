@@ -235,7 +235,13 @@ test('starts from saved criteria, retries a lost reply and keeps the unsaved dra
       width,
     );
   }
+  await expect(page.getByRole('button', { name: 'Идёт поиск' })).toBeDisabled();
   await page.screenshot({ path: testInfo.outputPath('scan-queued.png'), fullPage: true });
+  await pool.execute(
+    "UPDATE scan_jobs j JOIN users u ON u.id = j.user_id SET j.status = 'completed' WHERE u.email = ?",
+    [email],
+  );
+  await expect(start).toBeEnabled({ timeout: 8000 });
 
   await context.addCookies(otherCookies);
   const changed = page.waitForResponse((response) => response.url().endsWith(scanRoute));

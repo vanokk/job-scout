@@ -12,10 +12,12 @@ export function SearchProfileSettings({
   userId,
   onSessionChanged,
   isSessionVerified,
+  hasActiveScans,
 }: {
   userId: string;
   onSessionChanged: () => void;
   isSessionVerified: boolean;
+  hasActiveScans: boolean;
 }) {
   const [profile, setProfile] = useState<SearchProfile | null | 'unavailable'>();
   const [attempt, setAttempt] = useState(0);
@@ -64,6 +66,7 @@ export function SearchProfileSettings({
       {profile !== undefined && profile !== 'unavailable' && (
         <SearchProfileForm
           profile={profile}
+          hasActiveScans={hasActiveScans}
           userId={userId}
           onSessionChanged={onSessionChanged}
           isSessionVerified={isSessionVerified}
