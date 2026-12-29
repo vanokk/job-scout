@@ -10,6 +10,7 @@ import { buttonClass, inputClass } from '../../components/ui/form-styles';
 import { searchResultsKey } from '../../lib/search-results-query-key';
 import { SessionChanged } from '../../lib/session-changed';
 import { fetchSearchResults, searchResultsParams } from './search-results-client';
+import { ScanHistory, scanErrorMessage } from './ScanHistory';
 import { VacancyCard, vacancyStatuses } from './VacancyCard';
 
 const scanMessages = {
@@ -44,8 +45,11 @@ export function SearchResults({
     placeholderData: keepPreviousData,
     refetchOnWindowFocus: false,
     refetchInterval: ({ state }) => {
-      const status = state.data?.latestScan?.status;
-      return status === 'queued' || status === 'running' ? 1000 : false;
+      return state.data?.scanHistory.some(
+        ({ status }) => status === 'queued' || status === 'running',
+      )
+        ? 1000
+        : false;
     },
     retry: false,
   });
@@ -136,6 +140,7 @@ export function SearchResults({
             <p className="text-sm text-slate-600">Локальные тестовые данные DOU.</p>
           )}
           {data.latestScan && <ScanNotice scan={data.latestScan} />}
+          <ScanHistory entries={data.scanHistory} />
         </>
       )}
       {data && !isPlaceholderData && (
@@ -217,11 +222,7 @@ function ScanNotice({ scan }: { scan: NonNullable<SearchResultsData['latestScan'
   if (scan.status === 'failed' || scan.status === 'partial_failed') {
     return (
       <p role="alert" className="text-red-800">
-        {scanMessages[scan.status]}
-        {scan.errorCode === 'invalid_rss' &&
-          ' Лента RSS повреждена или превышает допустимый размер.'}
-        {scan.errorCode === 'vacancy_identity_conflict' &&
-          ' Обнаружен конфликт идентификаторов вакансии.'}
+        {scanMessages[scan.status]} {scanErrorMessage(scan.errorCode)}
       </p>
     );
   }

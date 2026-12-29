@@ -58,6 +58,7 @@ export type VacancyTracking = z.infer<typeof VacancyTrackingSchema>;
 const SourceCodeSchema = z.string().min(1).max(32);
 
 export const SEARCH_RESULTS_PAGE_SIZE = 50;
+export const SCAN_HISTORY_LIMIT = 10;
 
 export const SearchResultsQuerySchema = z.strictObject({
   page: z
@@ -81,16 +82,26 @@ const VacancyResultSchema = VacancyTrackingSchema.extend({
   publishedAt: z.iso.datetime().nullable(),
 });
 
+const LatestScanSchema = ScanJobSchema.extend({
+  matchedCount: z.int().nonnegative(),
+  errorCode: ScanErrorCodeSchema.nullable(),
+});
+
+const ScanHistoryEntrySchema = LatestScanSchema.extend({
+  createdAt: z.iso.datetime(),
+  foundCount: z.int().nonnegative(),
+  newCount: z.int().nonnegative(),
+});
+
 export const SearchResultsSchema = z.strictObject({
   isFixtureMode: z.boolean(),
-  latestScan: ScanJobSchema.extend({
-    matchedCount: z.int().nonnegative(),
-    errorCode: ScanErrorCodeSchema.nullable(),
-  }).nullable(),
+  latestScan: LatestScanSchema.nullable(),
+  scanHistory: z.array(ScanHistoryEntrySchema).max(SCAN_HISTORY_LIMIT),
   vacancies: z.array(VacancyResultSchema),
   hasNextPage: z.boolean(),
   sources: z.array(z.strictObject({ code: SourceCodeSchema, name: z.string() })),
 });
 
 export type SearchResults = z.infer<typeof SearchResultsSchema>;
+export type ScanHistoryEntry = z.infer<typeof ScanHistoryEntrySchema>;
 export type VacancyResult = z.infer<typeof VacancyResultSchema>;

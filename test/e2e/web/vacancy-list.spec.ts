@@ -53,6 +53,7 @@ test('browses vacancy pages, combines filters and retries a failed request', asy
       json: {
         isFixtureMode: false,
         latestScan: null,
+        scanHistory: [],
         vacancies: matches ? [vacancy] : [],
         hasNextPage: !secondPage && !filtered,
         sources: [{ code: 'dou', name: 'DOU' }],
@@ -128,6 +129,7 @@ test('preserves the new account draft when a previous account save receives a la
       json: {
         isFixtureMode: false,
         latestScan: null,
+        scanHistory: [],
         vacancies: [
           route.request().headers()[SEARCH_PROFILE_OWNER_HEADER] === other.id
             ? otherVacancy
@@ -184,4 +186,63 @@ test('preserves the new account draft when a previous account save receives a la
   } finally {
     releaseOldSave();
   }
+});
+
+test('updates active scans and stops polling after partial failure', async ({
+  authEmails: [email],
+  page,
+  baseURL,
+}, testInfo) => {
+  if (!baseURL) throw new Error('Playwright baseURL is missing');
+  const registration = await page.request.post('/api/auth/register', {
+    headers: { origin: new URL(baseURL).origin },
+    data: { email, fullName: 'Демо JobScout', password: 'scan-history-demo-password' },
+  });
+  expect(registration.status()).toBe(201);
+  let requests = 0;
+  let finished = false;
+  await page.route(/\/api\/search-results(?:\?|$)/, async (route) => {
+    requests++;
+    const latestScan = {
+      id: '1',
+      status: finished ? 'partial_failed' : 'running',
+      matchedCount: 1,
+      errorCode: finished ? 'source_timeout' : null,
+    };
+    await route.fulfill({
+      json: {
+        isFixtureMode: false,
+        latestScan,
+        scanHistory: [
+          { ...latestScan, createdAt: '2026-01-02T03:04:05.000Z', foundCount: 3, newCount: 1 },
+        ],
+        vacancies: [firstVacancy],
+        hasNextPage: false,
+        sources: [],
+      },
+    });
+  });
+  await page.goto('/account');
+  await page.getByText('История поиска', { exact: true }).click();
+  const runs = page.getByRole('list', { name: 'Запуски поиска' });
+  await expect(runs).toContainText('В работе');
+  finished = true;
+  await expect(runs).toContainText('Частичный результат');
+  await expect(runs).toContainText('Источник не ответил вовремя.');
+  const completedRequests = requests;
+  await expect(page.getByRole('link', { name: firstVacancy.title })).toBeVisible();
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await runs.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page
+      .locator('details')
+      .filter({ has: runs })
+      .screenshot({
+        path: testInfo.outputPath(`scan-history-${width}.png`),
+      });
+  }
+  await expect(
+    page.waitForRequest(/\/api\/search-results(?:\?|$)/, { timeout: 2200 }),
+  ).rejects.toThrow(/Timeout/);
+  expect(requests).toBe(completedRequests);
 });

@@ -46,6 +46,7 @@ export type { ScanJob } from './scan-job';
 
 export { normalizeVacancyUrl } from './normalize-vacancy-url';
 export {
+  SCAN_HISTORY_LIMIT,
   SEARCH_RESULTS_PAGE_SIZE,
   VACANCY_NOTE_MAX_LENGTH,
   ScanErrorCodeSchema,
@@ -58,6 +59,7 @@ export {
 } from './search-results';
 export type {
   ScanErrorCode,
+  ScanHistoryEntry,
   SearchResults,
   SearchResultsQuery,
   VacancyResult,
