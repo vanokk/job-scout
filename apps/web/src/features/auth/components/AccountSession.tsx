@@ -68,10 +68,8 @@ export function AccountSession({
       hideSession(false);
     }
 
-    const unsubscribe = subscribeToAuthSessionChanges(() => {
-      forgetSession();
-      void checkSession();
-    });
+    // A login in another tab can refresh the same account. Owner keys reset state on a switch.
+    const unsubscribe = subscribeToAuthSessionChanges(refreshSession);
     function handlePageShow(event: PageTransitionEvent) {
       if (event.persisted) refreshSession();
     }

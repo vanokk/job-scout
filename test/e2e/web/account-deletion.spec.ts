@@ -27,7 +27,10 @@ test('cancels, confirms with the current password and invalidates another tab', 
   await open.click();
   await expect(input).toHaveValue('');
   await input.fill('incorrect-password');
-  let release!: () => void;
+  const otherTab = await context.newPage();
+  await otherTab.goto('/login');
+  await page.bringToFront();
+  let release = () => {};
   const delayed = new Promise<void>((resolve) => {
     release = resolve;
   });
@@ -47,6 +50,12 @@ test('cancels, confirms with the current password and invalidates another tab', 
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await rechecked;
     await expect(section.getByRole('button', { name: 'Удаляем аккаунт…' })).toBeDisabled();
+    await otherTab.bringToFront();
+    await otherTab.getByRole('textbox', { name: 'Email', exact: true }).fill(email);
+    await otherTab.getByLabel('Пароль', { exact: true }).fill(password);
+    await otherTab.getByRole('button', { name: 'Войти', exact: true }).click();
+    await expect(otherTab.getByText(email, { exact: true })).toBeVisible();
+    await page.bringToFront();
     await expect(open).toBeDisabled();
     await expect(page.getByRole('region', { name: 'Вакансии' })).toHaveCount(1);
   } finally {
@@ -59,11 +68,6 @@ test('cancels, confirms with the current password and invalidates another tab', 
     expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await section.screenshot({ path: testInfo.outputPath(`delete-account-${width}.png`) });
   }
-  const otherTab = await context.newPage();
-  await otherTab.goto('/account');
-  await expect(otherTab.getByText(email, { exact: true })).toBeVisible();
-  await page.bringToFront();
-  if ((await open.getAttribute('aria-expanded')) === 'false') await open.click();
   await input.fill(password);
   await confirm.click();
   await expect(page).toHaveURL(/\/login$/);
