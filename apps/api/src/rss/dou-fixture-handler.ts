@@ -13,16 +13,18 @@ import {
 } from './dou-fixture-cache';
 import type { FixtureFeed } from './dou-fixture-cache';
 import { InvalidRss, parseDjinniFeed, parseDouFeed, RSS_MAX_BYTES, sha256 } from './parse-dou-feed';
+import { readLiveRss } from './read-live-rss';
 import {
   BOTH_FIXTURES_MODE,
   DJINNI_FIXTURE_MODE,
   DJINNI_SOURCE,
   DOU_FIXTURE_MODE,
   DOU_SOURCE,
-  fixtureMode,
+  LIVE_RSS_MODE,
+  localRssMode,
   sourceForFixture,
 } from './rss-mode';
-import type { FixtureMode, SingleFixtureMode } from './rss-mode';
+import type { LocalRssMode, SingleFixtureMode } from './rss-mode';
 import { acceptFixtureSource, releaseFixtureSource, reserveFixtureSource } from './source-lease';
 
 const root = resolve(__dirname, '../../../..');
@@ -48,11 +50,11 @@ export function createFixtureHandler(
   pool: Pool,
   mode: SingleFixtureMode,
   paths = defaultPaths(mode),
-  expectedMode: FixtureMode = mode,
+  expectedMode: LocalRssMode = mode,
 ): ScanTaskHandler {
   return async ({ sourceCode, sourceId, snapshot }, signal) => {
     if (
-      fixtureMode() !== expectedMode ||
+      localRssMode() !== expectedMode ||
       sourceCode !== sourceForFixture(mode) ||
       snapshot.version === 1 ||
       snapshot.mode !== expectedMode ||
@@ -60,7 +62,14 @@ export function createFixtureHandler(
     ) {
       return { kind: 'failed', errorCode: 'source_handler_unavailable' };
     }
-    const result = await loadFixture(pool, sourceId, paths, signal, mode);
+    const result = await loadFeed(
+      pool,
+      sourceId,
+      paths,
+      signal,
+      mode,
+      expectedMode === LIVE_RSS_MODE,
+    );
     if (result.kind !== 'loaded') return result;
     return {
       kind: 'prepared',
@@ -79,8 +88,26 @@ export function createBothFixturesHandler(
   pool: Pool,
   paths?: { dou: FixturePaths; djinni: FixturePaths },
 ): ScanTaskHandler {
-  const dou = createFixtureHandler(pool, DOU_FIXTURE_MODE, paths?.dou, BOTH_FIXTURES_MODE);
-  const djinni = createFixtureHandler(pool, DJINNI_FIXTURE_MODE, paths?.djinni, BOTH_FIXTURES_MODE);
+  return createTwoSourceHandler(pool, BOTH_FIXTURES_MODE, paths);
+}
+
+export function createLiveRssHandler(
+  pool: Pool,
+  cacheRoot = resolve(root, 'storage/cache/rss/live'),
+): ScanTaskHandler {
+  return createTwoSourceHandler(pool, LIVE_RSS_MODE, {
+    dou: { ...defaultPaths(DOU_FIXTURE_MODE), cache: resolve(cacheRoot, 'dou') },
+    djinni: { ...defaultPaths(DJINNI_FIXTURE_MODE), cache: resolve(cacheRoot, 'djinni') },
+  });
+}
+
+function createTwoSourceHandler(
+  pool: Pool,
+  mode: typeof BOTH_FIXTURES_MODE | typeof LIVE_RSS_MODE,
+  paths?: { dou: FixturePaths; djinni: FixturePaths },
+): ScanTaskHandler {
+  const dou = createFixtureHandler(pool, DOU_FIXTURE_MODE, paths?.dou, mode);
+  const djinni = createFixtureHandler(pool, DJINNI_FIXTURE_MODE, paths?.djinni, mode);
   return (task, signal) => {
     if (task.sourceCode === DOU_SOURCE) return dou(task, signal);
     if (task.sourceCode === DJINNI_SOURCE) return djinni(task, signal);
@@ -88,15 +115,19 @@ export function createBothFixturesHandler(
   };
 }
 
-async function loadFixture(
+async function loadFeed(
   pool: Pool,
   sourceId: string,
   paths: FixturePaths,
   signal: AbortSignal,
   mode: SingleFixtureMode,
+  live: boolean,
 ): Promise<LoadResult> {
   const path = await cacheLocation(paths.cache, mode);
-  const parseFeed = mode === DOU_FIXTURE_MODE ? parseDouFeed : parseDjinniFeed;
+  const parseFixture = mode === DOU_FIXTURE_MODE ? parseDouFeed : parseDjinniFeed;
+  const parseFeed: typeof parseDouFeed = live
+    ? (body) => parseFixture(body).map((vacancy) => ({ ...vacancy, externalId: null }))
+    : parseFixture;
   signal.throwIfAborted();
 
   // The worker can give up its task connection while an aborted file operation unwinds.
@@ -131,6 +162,7 @@ async function loadFixture(
         signal,
         mode,
         parseFeed,
+        live,
       );
     } finally {
       canRelease = await releaseCacheLock(connection, key);
@@ -157,6 +189,7 @@ async function refreshFixture(
   signal: AbortSignal,
   mode: SingleFixtureMode,
   parseFeed: typeof parseDouFeed,
+  live: boolean,
 ): Promise<LoadResult> {
   const sourceCode = sourceForFixture(mode);
   signal.throwIfAborted();
@@ -167,7 +200,9 @@ async function refreshFixture(
   let accepted = false;
   try {
     signal.throwIfAborted();
-    const body = await readBoundedUtf8(source, RSS_MAX_BYTES);
+    const body = live
+      ? await readLiveRss(sourceCode, signal)
+      : await readBoundedUtf8(source, RSS_MAX_BYTES);
     const vacancies = parseFeed(body);
     signal.throwIfAborted();
     const fetchedAt = await acceptFixtureSource(connection, sourceId, lease, sourceCode);

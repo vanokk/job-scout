@@ -9,8 +9,8 @@ import type { ScanJob } from '@job-scout/shared';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import { hasDatabaseErrorCode } from '../database/retry-transaction';
-import { fixtureMode, sourcesForFixtures } from '../rss/rss-mode';
-import type { FixtureMode } from '../rss/rss-mode';
+import { localRssMode, sourcesForLocalRss } from '../rss/rss-mode';
+import type { LocalRssMode } from '../rss/rss-mode';
 import { createSearchProfileSnapshot } from '../search-profile/search-profile-snapshot';
 import { SearchProfileService } from '../search-profile/search-profile.service';
 
@@ -41,7 +41,7 @@ export class ScanJobsService {
 
     const profile = await this.profiles.findOwned(connection, userId, profileId);
     if (!profile) throw new NotFoundException('search_profile_not_found');
-    const mode = fixtureMode();
+    const mode = localRssMode();
     const sources = await this.findEnabledSources(connection, profile.enabledSources, mode);
     if (sources.length === 0) throw new ConflictException('scan_sources_unavailable');
     await this.checkRateLimit(connection, userId);
@@ -85,10 +85,10 @@ export class ScanJobsService {
   private async findEnabledSources(
     connection: PoolConnection,
     codes: readonly string[],
-    mode?: FixtureMode,
+    mode?: LocalRssMode,
   ) {
     if (mode) {
-      const available: readonly string[] = sourcesForFixtures(mode);
+      const available: readonly string[] = sourcesForLocalRss(mode);
       codes = codes.filter((code) => available.includes(code));
     }
     if (codes.length === 0) return [];

@@ -26,6 +26,7 @@ import {
 } from '../../../apps/api/src/rss/dou-fixture-cache';
 import {
   createBothFixturesHandler,
+  createLiveRssHandler,
   createDouFixtureHandler,
   createFixtureHandler,
 } from '../../../apps/api/src/rss/dou-fixture-handler';
@@ -1016,7 +1017,9 @@ test('imports Djinni fixtures with source-scoped IDs and a separate cache', asyn
   const owner = await register();
   const douJob = await startDouJob(owner);
   expect(await runScanPass(pool, dou.handler)).toMatchObject({ failures: [] });
-  const externalIds = dou.vacancies.map(({ externalId }) => externalId);
+  const externalIds = dou.vacancies.flatMap(({ externalId }) =>
+    externalId === null ? [] : [externalId],
+  );
   const djinni = await prepareRssFixture('djinni', externalIds);
   const newOwner = await register();
   expect(await saveProfile(newOwner)).toMatchObject({ enabledSources: ['djinni'] });
@@ -1056,6 +1059,66 @@ test('imports Djinni fixtures with source-scoped IDs and a separate cache', asyn
   expect(await tasks(repeat.id)).toMatchObject([
     { found_count: 2, matched_count: 1, new_count: 0 },
   ]);
+});
+
+test('imports both live RSS feeds through fixed endpoints and reuses separate caches', async () => {
+  const dou = await prepareDouFixture();
+  const djinni = await prepareRssFixture('djinni');
+  process.env.RSS_SOURCE_MODE = 'live_rss';
+  const owner = await register();
+  const job = await startFixtureJob(owner);
+  const formerFetch = globalThis.fetch;
+  const liveCalls: string[] = [];
+  const feeds = new Map([
+    ['https://jobs.dou.ua/vacancies/feeds/', dou.body],
+    ['https://djinni.co/jobs/rss/', djinni.body],
+  ]);
+  const urls = [...dou.vacancies, ...djinni.vacancies].map(({ url }) => url);
+  const previousCleanup = cleanFixture;
+  cleanFixture = async () => {
+    try {
+      await pool.execute('DELETE FROM vacancies WHERE normalized_url IN (?, ?, ?, ?)', urls);
+    } finally {
+      await previousCleanup?.();
+    }
+  };
+
+  const mockedFetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.startsWith(base + '/')) return formerFetch(input, init);
+    const body = feeds.get(url);
+    if (!body) throw new Error('Unexpected feed endpoint');
+    liveCalls.push(url);
+    expect(init).toMatchObject({ redirect: 'error', signal: expect.any(AbortSignal) });
+    return Promise.resolve(
+      new Response(body, { headers: { 'Content-Type': 'application/rss+xml' } }),
+    );
+  });
+  const handler = createLiveRssHandler(pool, dou.paths.cache);
+  try {
+    expect(await runScanPass(pool, handler)).toMatchObject({ failures: [] });
+    expect(liveCalls).toEqual([...feeds.keys()]);
+    expect(await tasks(job.id)).toMatchObject([
+      { code: 'dou', status: 'completed', new_count: 1 },
+      { code: 'djinni', status: 'completed', new_count: 1 },
+    ]);
+    const [rows] = await pool.execute<RowDataPacket[]>(
+      'SELECT external_id FROM vacancies WHERE normalized_url IN (?, ?, ?, ?)',
+      urls,
+    );
+    expect(rows).toEqual(Array.from({ length: 4 }, () => ({ external_id: null })));
+    expect((await searchResults(owner)).isFixtureMode).toBe(false);
+    await allowNextScan(owner.id);
+    const next = await startFixtureJob(owner);
+    expect(await runScanPass(pool, handler)).toMatchObject({ failures: [] });
+    expect(liveCalls).toHaveLength(2);
+    expect(await tasks(next.id)).toMatchObject([
+      { status: 'completed', new_count: 0 },
+      { status: 'completed', new_count: 0 },
+    ]);
+  } finally {
+    mockedFetch.mockRestore();
+  }
 });
 
 test('completes the same two-source scan after a transient Djinni failure', async () => {
@@ -1348,7 +1411,8 @@ test('checks the task lease on every write and rolls back an incomplete sighting
 
     expect(await saveScanResults(worker, second.claim, fixture.result)).toBe(true);
     const [matching, excluded] = fixture.vacancies;
-    if (!matching || !excluded) throw new Error('Expected two distinct fixture vacancies');
+    if (!matching?.externalId || !excluded)
+      throw new Error('Expected two distinct fixture vacancies');
     const thirdUrl = matching.url.replace(matching.externalId, fixture.thirdId);
     expect(
       await saveScanResults(worker, second.claim, {
@@ -1430,7 +1494,8 @@ test('does not overwrite a newer observation and keeps partial results visible o
   const owner = await register();
   const first = await startDouJob(owner);
   const [matching, excluded] = fixture.vacancies;
-  if (!matching || !excluded) throw new Error('Expected two distinct fixture vacancies');
+  if (!matching?.externalId || !excluded)
+    throw new Error('Expected two distinct fixture vacancies');
   const clock = new Date();
   const prepare = (vacancies: DouVacancy[], observedAt = clock) => ({
     kind: 'prepared' as const,

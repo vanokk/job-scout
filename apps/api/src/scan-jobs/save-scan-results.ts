@@ -114,7 +114,7 @@ async function upsertVacancy(
        WHERE id = ?`,
       [...rssFields(vacancy), observedAt, vacancy.externalId, existing.id],
     );
-  } else if (existing.external_id === null) {
+  } else if (existing.external_id === null && vacancy.externalId !== null) {
     await connection.execute('UPDATE vacancies SET external_id = ? WHERE id = ?', [
       vacancy.externalId,
       existing.id,
@@ -141,15 +141,20 @@ async function findVacancy(connection: PoolConnection, sourceId: string, vacancy
     `SELECT ${columns} FROM vacancies WHERE url_hash = ? FOR UPDATE WAIT 2`,
     [vacancy.urlHash],
   );
-  const [[byId]] = await connection.execute<VacancyRow[]>(
-    `SELECT ${columns} FROM vacancies WHERE source_id = ? AND external_id = ? FOR UPDATE WAIT 2`,
-    [sourceId, vacancy.externalId],
-  );
+  const [[byId]] =
+    vacancy.externalId === null
+      ? [[]]
+      : await connection.execute<VacancyRow[]>(
+          `SELECT ${columns} FROM vacancies WHERE source_id = ? AND external_id = ? FOR UPDATE WAIT 2`,
+          [sourceId, vacancy.externalId],
+        );
   if (
     byUrl &&
     (byUrl.normalized_url !== vacancy.url ||
       byUrl.source_id !== sourceId ||
-      (byUrl.external_id !== null && byUrl.external_id !== vacancy.externalId) ||
+      (vacancy.externalId !== null &&
+        byUrl.external_id !== null &&
+        byUrl.external_id !== vacancy.externalId) ||
       (byId && byId.id !== byUrl.id))
   ) {
     throw new VacancyIdentityConflict();
