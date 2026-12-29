@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { DatabaseService } from '../database/database.service';
+import { hasDatabaseErrorCode, retryLockConflict } from '../database/retry-transaction';
 import { AuthError } from './auth.errors';
 import { createOpaqueToken, hashOpaqueToken, hashPassword, verifyPassword } from './auth-crypto';
 import { LocalEmailAdapter, PASSWORD_RESET_SUBJECT } from './local-email.adapter';
@@ -79,11 +80,45 @@ export class AuthService {
     return this.withSession(sessionToken, (user) => Promise.resolve(user));
   }
 
-  async withSession<T>(
+  withSession<T>(
     sessionToken: string,
     useSession: (user: AuthUser, connection: PoolConnection) => Promise<T>,
   ): Promise<T> {
     const tokenHash = hashOpaqueToken(sessionToken);
+    return this.withActiveSession(tokenHash, async (user, connection) => {
+      await connection.execute(
+        'UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP(3) WHERE token_hash = ?',
+        [tokenHash],
+      );
+      return useSession({ id: user.id, email: user.email }, connection);
+    });
+  }
+
+  deleteAccount(
+    sessionToken: string,
+    expectedOwnerId: string | string[] | undefined,
+    password: string,
+  ): Promise<void> {
+    const tokenHash = hashOpaqueToken(sessionToken);
+    return retryLockConflict(() =>
+      this.withActiveSession(tokenHash, async (user, connection) => {
+        if (user.id !== expectedOwnerId) throw new AuthError('session_changed');
+        if (!user.password_hash || !(await verifyPassword(password, user.password_hash))) {
+          throw new AuthError('invalid_credentials');
+        }
+
+        await connection.execute('DELETE FROM user_vacancies WHERE user_id = ?', [user.id]);
+        await connection.execute('DELETE FROM scan_jobs WHERE user_id = ?', [user.id]);
+        await connection.execute('DELETE FROM search_profiles WHERE user_id = ?', [user.id]);
+        await connection.execute('DELETE FROM users WHERE id = ?', [user.id]);
+      }),
+    );
+  }
+
+  private async withActiveSession<T>(
+    tokenHash: Buffer,
+    useSession: (user: UserRow, connection: PoolConnection) => Promise<T>,
+  ): Promise<T> {
     const connection = await this.database.pool.getConnection();
     try {
       const [sessionRows] = await connection.execute<SessionRow[]>(
@@ -108,11 +143,7 @@ export class AuthService {
       );
       if (!activeSessions[0]) throw new AuthError('session_expired');
 
-      await connection.execute(
-        'UPDATE user_sessions SET last_seen_at = UTC_TIMESTAMP(3) WHERE token_hash = ?',
-        [tokenHash],
-      );
-      const result = await useSession({ id: user.id, email: user.email }, connection);
+      const result = await useSession(user, connection);
       await connection.commit();
       return result;
     } catch (error) {
@@ -306,14 +337,4 @@ export class AuthService {
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
-}
-
-function hasDatabaseErrorCode(error: unknown, ...codes: string[]): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    typeof error.code === 'string' &&
-    codes.includes(error.code)
-  );
 }

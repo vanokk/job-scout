@@ -19,6 +19,7 @@ export {
   AuthCredentialsSchema,
   AuthRegistrationSchema,
   AuthTokenAndPasswordSchema,
+  AuthDeleteAccountSchema,
   AuthUserSchema,
 } from './auth';
 

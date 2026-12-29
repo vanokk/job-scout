@@ -25,4 +25,5 @@ export const AuthTokenAndPasswordSchema = z.strictObject({
   token: AuthTokenSchema,
   password: AuthPasswordSchema,
 });
+export const AuthDeleteAccountSchema = z.strictObject({ password: AuthPasswordSchema });
 export const AuthUserSchema = z.strictObject({ id: z.string(), email: AuthEmailSchema });

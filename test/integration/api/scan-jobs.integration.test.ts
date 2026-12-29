@@ -1407,3 +1407,77 @@ function allowNextScan(userId: string) {
     [userId],
   );
 }
+
+test('rolls back deletion and fences a running scan without removing shared vacancies', async () => {
+  const fixture = await prepareDouFixture();
+  const other = await register();
+  await startDouJob(other);
+  expect(await runScanPass(pool, fixture.handler)).toMatchObject({ failures: [] });
+  const retained = await searchResults(other);
+  expect(retained.vacancies).toHaveLength(1);
+
+  const owner = await register();
+  const job = await startDouJob(owner);
+  const worker = await pool.getConnection();
+  const remove = () =>
+    fetch(base + '/auth/delete-account', {
+      method: 'POST',
+      headers: sessionHeaders(owner),
+      body: JSON.stringify({ password: 'scan-job-test-password' }),
+    });
+  try {
+    const step = await nextScanStep(worker, 'deletion-test');
+    if (step?.kind !== 'claimed') throw new Error('Expected claimed task');
+    const { claim } = step;
+    const matches = fixture.result.matches.filter((match) => match.matchesProfile);
+    expect(matches).toHaveLength(1);
+    expect(await saveScanResults(worker, claim, { ...fixture.result, matches })).toBe(true);
+    const [vacancy] = (await searchResults(owner)).vacancies;
+    if (!vacancy) throw new Error('Expected personal match');
+    await saveTracking(owner, vacancy.id, { status: 'applied', note: 'Private note' });
+    const before = await searchResults(owner);
+    const sightings = async () => {
+      const [rows] = await worker.execute<RowDataPacket[]>(
+        'SELECT vacancy_id FROM vacancy_sightings WHERE scan_task_id = ?',
+        [claim.taskId],
+      );
+      return rows;
+    };
+    expect(await sightings()).toHaveLength(1);
+    const connect = pool.getConnection.bind(pool);
+    const failedCommit = vi.fn().mockRejectedValue(new Error('Simulated deletion commit failure'));
+    const checkout = vi.spyOn(pool, 'getConnection').mockImplementationOnce(async () => {
+      const connection = await connect();
+      vi.spyOn(connection, 'commit').mockImplementationOnce(failedCommit);
+      return connection;
+    });
+    try {
+      expect((await remove()).status).toBe(500);
+      expect(failedCommit).toHaveBeenCalledOnce();
+    } finally {
+      checkout.mockRestore();
+    }
+    expect(await searchResults(owner)).toEqual(before);
+    expect(await sightings()).toHaveLength(1);
+
+    expect((await remove()).status).toBe(204);
+    expect(await saveScanResults(worker, claim, fixture.result)).toBe(false);
+    expect(await finishScanClaim(worker, claim, { kind: 'completed' })).toBeUndefined();
+    expect(await sightings()).toEqual([]);
+    expect(await tasks(job.id)).toEqual([]);
+    expect(await jobs(owner.id)).toEqual([]);
+    const [rows] = await worker.execute<RowDataPacket[]>(
+      `SELECT id FROM users WHERE id = ?
+       UNION ALL SELECT id FROM search_profiles WHERE user_id = ?
+       UNION ALL SELECT id FROM user_vacancies WHERE user_id = ?`,
+      [owner.id, owner.id, owner.id],
+    );
+    expect(rows).toEqual([]);
+    expect(await searchResults(other)).toEqual(retained);
+    expect((await fetch(base + '/search-results', { headers: sessionHeaders(owner) })).status).toBe(
+      401,
+    );
+  } finally {
+    worker.release();
+  }
+});

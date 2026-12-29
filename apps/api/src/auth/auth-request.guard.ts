@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 
 import { AuthRateLimit, isAllowedAuthOrigin } from './auth-request-policy';
 import { hashOpaqueToken } from './auth-crypto';
+import { readSessionToken } from './session-cookie';
 
 @Injectable()
 export class AuthRequestGuard implements CanActivate {
@@ -25,7 +26,9 @@ export class AuthRequestGuard implements CanActivate {
     const retryAfter = this.rateLimit.retryAfter(
       address,
       action,
-      rateLimitSubject(request.body),
+      action === 'deleteAccount'
+        ? deletionRateLimitSubject(request)
+        : rateLimitSubject(request.body),
       Date.now(),
     );
     if (retryAfter !== undefined) {
@@ -46,6 +49,12 @@ export function assertAllowedAuthOrigin(origin: string | undefined): void {
   ) {
     throw new ForbiddenException('origin_not_allowed');
   }
+}
+
+function deletionRateLimitSubject(request: Request): string {
+  const sessionToken = AuthTokenSchema.safeParse(readSessionToken(request));
+  if (!sessionToken.success) return 'invalid';
+  return hashOpaqueToken(sessionToken.data).toString('hex');
 }
 
 function rateLimitSubject(body: unknown): string {
