@@ -235,7 +235,8 @@ test('starts from saved criteria, retries a lost reply and keeps the unsaved dra
       width,
     );
   }
-  await expect(page.getByRole('button', { name: 'Идёт поиск' })).toBeDisabled();
+  await expect(start).toBeDisabled();
+  await expect(page.getByText('Идёт поиск', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('scan-queued.png'), fullPage: true });
   await pool.execute(
     "UPDATE scan_jobs j JOIN users u ON u.id = j.user_id SET j.status = 'completed' WHERE u.email = ?",

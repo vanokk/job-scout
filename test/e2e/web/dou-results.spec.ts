@@ -128,7 +128,8 @@ test('tracks a fixture vacancy, retries a failed save and preserves tracking acr
       await start.click();
       expect((await queued).status()).toBe(201);
       afterStart?.();
-      await expect(page.getByRole('button', { name: 'Идёт поиск' })).toBeDisabled();
+      await expect(start).toBeDisabled();
+      await expect(page.getByText('Идёт поиск', { exact: true })).toBeVisible();
       await expect(results.getByText('Поиск поставлен в очередь.')).toBeVisible();
     }
 

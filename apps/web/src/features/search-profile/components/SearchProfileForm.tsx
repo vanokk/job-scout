@@ -113,15 +113,20 @@ export function SearchProfileForm({
           </button>
           <button
             type="button"
-            className={buttonClass}
+            className={`${buttonClass} disabled:opacity-60`}
             disabled={!profileId || scan.isStarting || hasActiveScans}
             aria-describedby={!profileId || isDirty ? 'start-scan-hint' : undefined}
             onClick={() => {
               if (profileId) void scan.start(profileId);
             }}
           >
-            {scan.isStarting || hasActiveScans ? 'Идёт поиск' : 'Найти'}
+            Найти
           </button>
+          {(scan.isStarting || hasActiveScans) && (
+            <p role="status" className="self-center text-sm text-slate-600">
+              Идёт поиск
+            </p>
+          )}
         </div>
         {(!profileId || isDirty) && (
           <p id="start-scan-hint" className="text-sm text-slate-600">
