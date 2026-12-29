@@ -13,14 +13,22 @@ import {
 } from './dou-fixture-cache';
 import type { FixtureFeed } from './dou-fixture-cache';
 import { InvalidRss, parseDjinniFeed, parseDouFeed, RSS_MAX_BYTES, sha256 } from './parse-dou-feed';
-import { DOU_FIXTURE_MODE, fixtureMode, sourceForFixture } from './rss-mode';
-import type { FixtureMode } from './rss-mode';
+import {
+  BOTH_FIXTURES_MODE,
+  DJINNI_FIXTURE_MODE,
+  DJINNI_SOURCE,
+  DOU_FIXTURE_MODE,
+  DOU_SOURCE,
+  fixtureMode,
+  sourceForFixture,
+} from './rss-mode';
+import type { FixtureMode, SingleFixtureMode } from './rss-mode';
 import { acceptFixtureSource, releaseFixtureSource, reserveFixtureSource } from './source-lease';
 
 const root = resolve(__dirname, '../../../..');
 type FixturePaths = { source: string; cache: string };
 
-function defaultPaths(mode: FixtureMode): FixturePaths {
+function defaultPaths(mode: SingleFixtureMode): FixturePaths {
   const source = sourceForFixture(mode);
   return {
     source: resolve(root, 'fixtures/rss', source + '.xml'),
@@ -38,15 +46,17 @@ export function createDouFixtureHandler(pool: Pool, paths?: FixturePaths): ScanT
 
 export function createFixtureHandler(
   pool: Pool,
-  mode: FixtureMode,
+  mode: SingleFixtureMode,
   paths = defaultPaths(mode),
+  expectedMode: FixtureMode = mode,
 ): ScanTaskHandler {
   return async ({ sourceCode, sourceId, snapshot }, signal) => {
     if (
-      fixtureMode() !== mode ||
+      fixtureMode() !== expectedMode ||
       sourceCode !== sourceForFixture(mode) ||
       snapshot.version === 1 ||
-      snapshot.mode !== mode
+      snapshot.mode !== expectedMode ||
+      !snapshot.sources.some((source) => source === sourceCode)
     ) {
       return { kind: 'failed', errorCode: 'source_handler_unavailable' };
     }
@@ -65,12 +75,25 @@ export function createFixtureHandler(
   };
 }
 
+export function createBothFixturesHandler(
+  pool: Pool,
+  paths?: { dou: FixturePaths; djinni: FixturePaths },
+): ScanTaskHandler {
+  const dou = createFixtureHandler(pool, DOU_FIXTURE_MODE, paths?.dou, BOTH_FIXTURES_MODE);
+  const djinni = createFixtureHandler(pool, DJINNI_FIXTURE_MODE, paths?.djinni, BOTH_FIXTURES_MODE);
+  return (task, signal) => {
+    if (task.sourceCode === DOU_SOURCE) return dou(task, signal);
+    if (task.sourceCode === DJINNI_SOURCE) return djinni(task, signal);
+    return Promise.resolve({ kind: 'failed', errorCode: 'source_handler_unavailable' });
+  };
+}
+
 async function loadFixture(
   pool: Pool,
   sourceId: string,
   paths: FixturePaths,
   signal: AbortSignal,
-  mode: FixtureMode,
+  mode: SingleFixtureMode,
 ): Promise<LoadResult> {
   const path = await cacheLocation(paths.cache, mode);
   const parseFeed = mode === DOU_FIXTURE_MODE ? parseDouFeed : parseDjinniFeed;
@@ -132,7 +155,7 @@ async function refreshFixture(
   source: string,
   cache: string,
   signal: AbortSignal,
-  mode: FixtureMode,
+  mode: SingleFixtureMode,
   parseFeed: typeof parseDouFeed,
 ): Promise<LoadResult> {
   const sourceCode = sourceForFixture(mode);

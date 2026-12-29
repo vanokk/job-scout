@@ -25,6 +25,7 @@ import {
   RSS_CACHE_TTL_MS,
 } from '../../../apps/api/src/rss/dou-fixture-cache';
 import {
+  createBothFixturesHandler,
   createDouFixtureHandler,
   createFixtureHandler,
 } from '../../../apps/api/src/rss/dou-fixture-handler';
@@ -1055,6 +1056,132 @@ test('imports Djinni fixtures with source-scoped IDs and a separate cache', asyn
   expect(await tasks(repeat.id)).toMatchObject([
     { found_count: 2, matched_count: 1, new_count: 0 },
   ]);
+});
+
+test('completes the same two-source scan after a transient Djinni failure', async () => {
+  const dou = await prepareDouFixture();
+  const djinni = await prepareRssFixture('djinni');
+  process.env.RSS_SOURCE_MODE = 'both_fixtures';
+  const owner = await register();
+  const job = await startFixtureJob(owner);
+  const handler = vi.fn(createBothFixturesHandler(pool, { dou: dou.paths, djinni: djinni.paths }));
+
+  await rm(djinni.paths.source);
+  expect(await runScanPass(pool, handler)).toMatchObject({ steps: 2, failures: [] });
+  expect(await tasks(job.id)).toMatchObject([
+    { code: 'dou', status: 'completed', attempts: 1 },
+    { code: 'djinni', status: 'queued', attempts: 1, error_code: 'source_error' },
+  ]);
+  const beforeRetry = await searchResults(owner);
+  expect(beforeRetry).toMatchObject({ hasActiveScans: true, vacancies: [{ source: 'DOU' }] });
+
+  await writeFile(djinni.paths.source, djinni.body);
+  await pool.execute("UPDATE sources SET next_allowed_at = UTC_TIMESTAMP(3) WHERE code = 'djinni'");
+  await makeDue(job.id);
+  handler.mockClear();
+  expect(await runScanPass(pool, handler)).toMatchObject({ steps: 1, failures: [] });
+  expect(handler.mock.calls.map(([task]) => task.sourceCode)).toEqual(['djinni']);
+  expect(await tasks(job.id)).toMatchObject([
+    { status: 'completed', attempts: 1, new_count: 1 },
+    { status: 'completed', attempts: 2, new_count: 1, error_code: null },
+  ]);
+  expect((await jobs(owner.id))[0]).toMatchObject({
+    status: 'completed',
+    finished_at: expect.any(Date),
+  });
+  expect(await searchResults(owner)).toMatchObject({
+    hasActiveScans: false,
+    scanHistory: [
+      {
+        id: job.id,
+        status: 'completed',
+        foundCount: 4,
+        matchedCount: 2,
+        newCount: 2,
+        errorCode: null,
+      },
+    ],
+  });
+});
+
+test('retries Djinni after DOU succeeds, finalizes a partial failure and preserves results after recovery', async () => {
+  const dou = await prepareDouFixture();
+  const djinni = await prepareRssFixture('djinni');
+  process.env.RSS_SOURCE_MODE = 'both_fixtures';
+  const owner = await register();
+  expect(await saveProfile(owner)).toMatchObject({ enabledSources: ['dou', 'djinni'] });
+  const job = await startFixtureJob(owner);
+  const [storedJob] = await jobs(owner.id);
+  const snapshot = storedJob?.profile_snapshot;
+  expect(typeof snapshot === 'string' ? JSON.parse(snapshot) : snapshot).toMatchObject({
+    version: 4,
+    mode: 'both_fixtures',
+    sources: ['dou', 'djinni'],
+  });
+
+  // Simulate a transient read error, then let the retry encounter a malformed feed.
+  await rm(djinni.paths.source);
+  const dispatch = createBothFixturesHandler(pool, { dou: dou.paths, djinni: djinni.paths });
+  const handler = vi.fn(dispatch);
+  expect(await runScanPass(pool, handler)).toMatchObject({ steps: 2, failures: [] });
+  expect(handler.mock.calls.map(([task]) => task.sourceCode)).toEqual(['dou', 'djinni']);
+  expect(await tasks(job.id)).toMatchObject([
+    { code: 'dou', status: 'completed', attempts: 1, new_count: 1 },
+    { code: 'djinni', status: 'queued', attempts: 1, error_code: 'source_error' },
+  ]);
+  expect((await jobs(owner.id))[0]).toMatchObject({ status: 'running', finished_at: null });
+  const beforeRetry = await searchResults(owner);
+  expect(beforeRetry.vacancies).toMatchObject([{ source: 'DOU' }]);
+
+  await writeFile(djinni.paths.source, '<invalid');
+  await pool.execute("UPDATE sources SET next_allowed_at = UTC_TIMESTAMP(3) WHERE code = 'djinni'");
+  await makeDue(job.id);
+  handler.mockClear();
+  expect(await runScanPass(pool, handler)).toMatchObject({ steps: 1, failures: ['invalid_rss'] });
+  expect(handler.mock.calls.map(([task]) => task.sourceCode)).toEqual(['djinni']);
+  expect(await tasks(job.id)).toMatchObject([
+    { code: 'dou', status: 'completed', attempts: 1, new_count: 1, lease_token: null },
+    { code: 'djinni', status: 'failed', attempts: 2, error_code: 'invalid_rss', lease_token: null },
+  ]);
+  expect((await jobs(owner.id))[0]).toMatchObject({
+    status: 'partial_failed',
+    finished_at: expect.any(Date),
+  });
+  const partial = await searchResults(owner);
+  expect(partial.vacancies).toEqual(beforeRetry.vacancies);
+  expect(partial).toMatchObject({
+    hasActiveScans: false,
+    scanHistory: [
+      {
+        id: job.id,
+        status: 'partial_failed',
+        foundCount: 2,
+        matchedCount: 1,
+        newCount: 1,
+        errorCode: 'invalid_rss',
+      },
+    ],
+  });
+
+  await writeFile(djinni.paths.source, djinni.body);
+  await pool.execute("UPDATE sources SET next_allowed_at = UTC_TIMESTAMP(3) WHERE code = 'djinni'");
+  await allowNextScan(owner.id);
+  const recovery = await startFixtureJob(owner);
+  expect(await runScanPass(pool, dispatch)).toMatchObject({ steps: 2, failures: [] });
+  expect(await tasks(recovery.id)).toMatchObject([
+    { code: 'dou', status: 'completed', new_count: 0 },
+    { code: 'djinni', status: 'completed', new_count: 1 },
+  ]);
+  const recovered = await searchResults(owner);
+  expect(recovered.vacancies).toHaveLength(2);
+  expect(recovered.vacancies).toEqual(expect.arrayContaining(beforeRetry.vacancies));
+  expect(recovered).toMatchObject({
+    hasActiveScans: false,
+    scanHistory: [
+      { id: recovery.id, status: 'completed', foundCount: 4, matchedCount: 2, newCount: 1 },
+      { id: job.id, status: 'partial_failed' },
+    ],
+  });
 });
 
 test('limits owner history to ten scans while detecting older active scans independently of vacancy filters', async () => {
