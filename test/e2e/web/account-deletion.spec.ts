@@ -26,10 +26,10 @@ test('cancels, confirms with the current password and invalidates another tab', 
   await expect(open).toBeFocused();
   await open.click();
   await expect(input).toHaveValue('');
-  await input.fill('incorrect-password');
   const otherTab = await context.newPage();
   await otherTab.goto('/login');
   await page.bringToFront();
+  await input.fill('incorrect-password');
   let release = () => {};
   const delayed = new Promise<void>((resolve) => {
     release = resolve;
