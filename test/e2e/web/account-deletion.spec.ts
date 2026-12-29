@@ -16,7 +16,12 @@ test('cancels, confirms with the current password and invalidates another tab', 
   });
   expect(registration.status()).toBe(201);
   const otherTab = await context.newPage();
+  // Load both account routes before holding a request across tabs in the dev server.
+  await otherTab.goto('/account');
+  await expect(otherTab.getByRole('textbox', { name: 'Роль' })).toBeVisible();
+  await expect(otherTab.getByText('Запустите поиск из сохранённого профиля.')).toBeVisible();
   await otherTab.goto('/login');
+  await expect(otherTab.getByRole('button', { name: 'Войти', exact: true })).toBeEnabled();
   await page.bringToFront();
   await page.goto('/account');
   const section = page.getByRole('region', { name: 'Удаление аккаунта' });
